@@ -1,0 +1,265 @@
+"""PRD 5.2 데이터 모델.
+
+스키마의 원본은 alembic/versions의 마이그레이션이며, 이 모델은 같은 스키마를 ORM으로 표현한다.
+tests/test_migrations.py가 둘의 차이를 검사한다.
+
+- 시각 컬럼은 PRD의 TIMESTAMP를 timestamptz로 둔다
+  (클라이언트 시간대와 무관하게 같은 시점을 가리키도록).
+- users.id는 Supabase auth.users.id와 같은 값이다. auth.users로의 FK는 auth 스키마가 있을 때만
+  마이그레이션이 직접 걸며, auth 스키마는 이 메타데이터에 없으므로 모델에는 선언하지 않는다.
+"""
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+DOCUMENT_STATUSES = ("UPLOADED", "PROCESSING", "READY", "FAILED")
+DOCUMENT_TYPES = ("PDF", "WEB")
+# PRD 2.5 학습 상태: 신규, 학습 중, 숙달
+VOCABULARY_STATUSES = ("NEW", "LEARNING", "MASTERED")
+REVIEW_RATINGS = ("AGAIN", "HARD", "GOOD", "EASY")
+ANNOTATION_TYPES = ("HIGHLIGHT", "NOTE")
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({', '.join(repr(v) for v in values)})"
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+def _uuid_pk() -> Mapped[uuid.UUID]:
+    return mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+
+
+def _created_at() -> Mapped[datetime]:
+    return mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    email: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class UserPreference(Base):
+    __tablename__ = "user_preferences"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    source_language: Mapped[str] = mapped_column(String(16), nullable=False, server_default="en")
+    target_language: Mapped[str] = mapped_column(String(16), nullable=False, server_default="ko")
+    learning_goal: Mapped[str | None] = mapped_column(String(255))
+    daily_review_limit: Mapped[int | None] = mapped_column(Integer)
+    proficiency_level: Mapped[str | None] = mapped_column(String(32))
+
+    __table_args__ = (
+        CheckConstraint("daily_review_limit > 0", name="ck_user_preferences_daily_review_limit"),
+    )
+
+
+class Document(Base):
+    __tablename__ = "documents"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    author: Mapped[str | None] = mapped_column(Text)
+    source_url: Mapped[str | None] = mapped_column(Text)
+    file_path: Mapped[str | None] = mapped_column(Text)
+    document_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    source_language: Mapped[str | None] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="UPLOADED")
+    created_at: Mapped[datetime] = _created_at()
+
+    __table_args__ = (
+        CheckConstraint(_in("document_type", DOCUMENT_TYPES), name="ck_documents_document_type"),
+        CheckConstraint(_in("status", DOCUMENT_STATUSES), name="ck_documents_status"),
+    )
+
+
+class DocumentContent(Base):
+    __tablename__ = "document_contents"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class DocumentSegment(Base):
+    __tablename__ = "document_segments"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
+    )
+    segment_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    page_number: Mapped[int | None] = mapped_column(Integer)
+    original_text: Mapped[str] = mapped_column(Text, nullable=False)
+    translation: Mapped[str | None] = mapped_column(Text)
+    start_offset: Mapped[int | None] = mapped_column(Integer)
+    end_offset: Mapped[int | None] = mapped_column(Integer)
+
+    __table_args__ = (
+        # 문서 내 순서는 유일하며, 이 제약의 인덱스가 document_id 조회도 맡는다.
+        UniqueConstraint("document_id", "segment_index", name="uq_document_segments_order"),
+    )
+
+
+class Translation(Base):
+    __tablename__ = "translations"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    document_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), index=True
+    )
+    segment_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("document_segments.id", ondelete="SET NULL")
+    )
+    source_text: Mapped[str] = mapped_column(Text, nullable=False)
+    translated_text: Mapped[str] = mapped_column(Text, nullable=False)
+    source_language: Mapped[str] = mapped_column(String(16), nullable=False)
+    target_language: Mapped[str] = mapped_column(String(16), nullable=False)
+    model: Mapped[str | None] = mapped_column(String(100))
+    created_at: Mapped[datetime] = _created_at()
+
+
+class Vocabulary(Base):
+    __tablename__ = "vocabulary"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    term: Mapped[str] = mapped_column(String(255), nullable=False)
+    lemma: Mapped[str | None] = mapped_column(String(255))
+    part_of_speech: Mapped[str | None] = mapped_column(String(32))
+    definition: Mapped[str | None] = mapped_column(Text)
+    etymology: Mapped[str | None] = mapped_column(Text)
+    related_words: Mapped[Any | None] = mapped_column(JSONB)
+    example_sentences: Mapped[Any | None] = mapped_column(JSONB)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="NEW")
+    next_review_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created_at()
+
+    __table_args__ = (
+        # PRD 2.5: 같은 단어는 사용자당 한 번만 저장하고 문맥은 vocabulary_contexts에 쌓는다.
+        # 이 제약의 인덱스가 user_id 조회도 맡는다.
+        UniqueConstraint("user_id", "term", name="uq_vocabulary_user_term"),
+        CheckConstraint(_in("status", VOCABULARY_STATUSES), name="ck_vocabulary_status"),
+        # 오늘의 복습: user_id로 거르고 next_review_at 순으로 읽는다.
+        Index("ix_vocabulary_user_id_next_review_at", "user_id", "next_review_at"),
+    )
+
+
+class VocabularyContext(Base):
+    __tablename__ = "vocabulary_contexts"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    vocabulary_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("vocabulary.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    segment_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("document_segments.id", ondelete="SET NULL")
+    )
+    original_sentence: Mapped[str] = mapped_column(Text, nullable=False)
+    contextual_meaning: Mapped[str | None] = mapped_column(Text)
+
+
+class VocabularyReview(Base):
+    __tablename__ = "vocabulary_reviews"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    vocabulary_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("vocabulary.id", ondelete="CASCADE"), nullable=False
+    )
+    rating: Mapped[str] = mapped_column(String(8), nullable=False)
+    reviewed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    next_review_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    interval_days: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(_in("rating", REVIEW_RATINGS), name="ck_vocabulary_reviews_rating"),
+        CheckConstraint("interval_days >= 0", name="ck_vocabulary_reviews_interval_days"),
+        Index("ix_vocabulary_reviews_vocabulary_id_reviewed_at", "vocabulary_id", "reviewed_at"),
+    )
+
+
+class Annotation(Base):
+    __tablename__ = "annotations"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    segment_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("document_segments.id", ondelete="SET NULL")
+    )
+    annotation_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    selected_text: Mapped[str | None] = mapped_column(Text)
+    note: Mapped[str | None] = mapped_column(Text)
+    color: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = _created_at()
+
+    __table_args__ = (
+        CheckConstraint(
+            _in("annotation_type", ANNOTATION_TYPES), name="ck_annotations_annotation_type"
+        ),
+    )
+
+
+class ReadingSession(Base):
+    __tablename__ = "reading_sessions"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_position: Mapped[Any | None] = mapped_column(JSONB)
+
+    __table_args__ = (
+        CheckConstraint(
+            "ended_at IS NULL OR ended_at >= started_at", name="ck_reading_sessions_period"
+        ),
+    )
