@@ -2,7 +2,8 @@
 
 FastAPI + SQLAlchemy + Alembic, 데이터베이스는 PostgreSQL(Supabase)이다. 제품 명세는 저장소 루트 `PRD.md`.
 
-PDF 본문 추출에 쓰는 PyMuPDF는 AGPL-3.0(또는 Artifex 상용 라이선스)이다. 웹 본문 추출은 Trafilatura
+PDF 본문 추출에 쓰는 PyMuPDF는 AGPL-3.0(또는 Artifex 상용 라이선스)이다. 2.x는 레이아웃 분석용
+onnxruntime 등을 필수 의존성으로 끌어오므로 쓰지 않는 1.x(`pymupdf>=1.26,<2`)로 고정한다. 웹 본문 추출은 Trafilatura
 (Apache-2.0)를 쓴다.
 
 ## 실행
@@ -34,10 +35,12 @@ Postgres에서 `upgrade head`를 실행하면 마이그레이션 `0002`가 이 �
 | `SUPABASE_URL` | `supabase`일 때 | Supabase 프로젝트 URL(`https://<ref>.supabase.co`). |
 | `SUPABASE_SERVICE_ROLE_KEY` | `supabase`일 때 | Supabase service_role 키. Storage RLS를 우회하므로 서버에만 둔다. |
 | `SUPABASE_STORAGE_BUCKET` | 아니오 | 원본 파일 버킷 이름. 기본값 `documents`. 비공개(private) 버킷으로 미리 만들어 둔다. |
-| `FETCH_TIMEOUT_SECONDS` | 아니오 | 웹 문서 가져오기의 연결·읽기 타임아웃이자 응답 하나(연결부터 본문 끝까지)의 시간 상한(초). 기본값 `15`. |
+| `FETCH_TIMEOUT_SECONDS` | 아니오 | 웹 문서 하나를 가져오는 전체(robots.txt·리다이렉트·헤더·본문 포함) 시간 상한(초). 연결·읽기 대기도 이 안에 든다. 기본값 `15`. |
 | `FETCH_MAX_BYTES` | 아니오 | 가져올 웹 페이지 최대 크기(바이트). 기본값 `5242880`(5MB). |
-| `FETCH_ALLOW_PRIVATE_HOSTS` | 아니오 | `true`면 루프백·사설·링크로컬 등 내부 주소도 가져온다(SSRF 방어 해제). 기본값 `false`. 로컬 테스트 서버로 시험할 때만 켜며, 켜면 앱 시작 시 경고 로그를 남긴다. **운영에서는 켜지 않는다.** |
-| `PROCESSING_STALE_SECONDS` | 아니오 | `PROCESSING`이 된 지 이 시간(초)이 지나면 멈춘 처리로 보고 재처리를 허용한다. 기본값 `900`. |
+| `FETCH_ALLOW_PRIVATE_HOSTS` | 아니오 | `true`면 루프백·사설·링크로컬 등 내부 주소도 가져온다(SSRF 방어 해제). 기본값 `false`. 로컬 테스트 서버(임의 포트)로 시험할 때만 켜며 80·443 포트 제한도 함께 끈다. 켜면 앱 시작 시 경고 로그를 남긴다. **운영에서는 켜지 않는다.** |
+| `PROCESSING_STALE_SECONDS` | 아니오 | 처리를 시작한 지 이 시간(초)이 지난 `PROCESSING`은 멈춘 처리로 보고 재처리를 허용한다. 기본값 `900`. |
+| `PROCESSING_CONCURRENCY` | 아니오 | 한 프로세스에서 동시에 처리하는 문서 수. 기본값 `4`. |
+| `PROCESSING_MAX_PENDING_PER_USER` | 아니오 | 사용자 한 명의 미완료(`UPLOADED`·`PROCESSING`) 문서 수 상한. 넘으면 등록·재처리가 `429`. 기본값 `10`. |
 
 ## API
 
@@ -47,12 +50,12 @@ API 경로는 `/api/v1` 아래에 둔다.
 |---|---|---|---|
 | GET | `/health` | 없음 | `200 {"status": "ok"}` |
 | GET | `/api/v1/me` | Bearer | `200 {"id": "<JWT sub>", "email": "<JWT email 또는 null>"}` |
-| POST | `/api/v1/documents` | Bearer | `201` 문서(`status: UPLOADED`). PDF는 `multipart/form-data`(`file`, 선택 `title`·`author`), 웹은 JSON `{"url", "title"?, "author"?}`. 응답 뒤 백그라운드에서 처리한다 |
+| POST | `/api/v1/documents` | Bearer | `201` 문서(`status: UPLOADED`). PDF는 `multipart/form-data`(`file`, 선택 `title`·`author`), 웹은 JSON `{"url", "title"?, "author"?}`. 응답 뒤 백그라운드에서 처리한다. 미완료 문서가 많으면 `429` |
 | GET | `/api/v1/documents` | Bearer | `200` 본인 문서 목록(최신 등록순) |
 | GET | `/api/v1/documents/{id}` | Bearer | `200` 문서 |
 | PATCH | `/api/v1/documents/{id}` | Bearer | `200` 문서. JSON `{"title"?, "author"?}`, 보낸 필드만 바뀐다 |
 | DELETE | `/api/v1/documents/{id}` | Bearer | `204`. 문서 행(세그먼트·독서 세션 등 CASCADE)과 저장된 원본 파일 삭제 |
-| POST | `/api/v1/documents/{id}/process` | Bearer | `202` 문서(`status: PROCESSING`). 재처리. 이미 처리 중이면 `409` |
+| POST | `/api/v1/documents/{id}/process` | Bearer | `202` 문서(`status: PROCESSING`). 재처리. 이미 처리 중이면 `409`, 미완료 문서가 많으면 `429` |
 | GET | `/api/v1/documents/{id}/segments` | Bearer | `200 {"items": [...], "total": n}`. `segment_index` 순, `limit`(1~500, 기본 100)·`offset` |
 | GET | `/api/v1/documents/{id}/file` | Bearer | `200 application/pdf` 원본. 웹 문서는 `404` |
 | GET | `/api/v1/documents/{id}/reading-position` | Bearer | `200 {"last_position": {...} 또는 null}` |
@@ -92,18 +95,33 @@ FastAPI 기본 형식(`detail` 배열)이다.
 `app/services/processing.py`(상태 전이·저장)와 `app/extraction/`(추출, DB를 모른다)에 있다.
 
 - 비동기: 등록 API는 FastAPI `BackgroundTasks`로 처리를 걸고 바로 응답한다. 별도 큐·워커 없이 API
-  프로세스 안의 스레드에서 돈다.
+  프로세스 안의 스레드에서 돌되, 동기 엔드포인트가 쓰는 기본 스레드 풀과 따로 센 처리 전용 한도
+  (`PROCESSING_CONCURRENCY`, 기본 4)만큼만 동시에 돌고 나머지는 차례를 기다린다. 요청의 DB 세션은
+  응답을 만든 뒤 닫으므로, 기다리거나 처리 중인 작업이 DB 커넥션을 쥐고 있지 않는다(처리는 상태를 잡고
+  결과를 저장할 때만 짧게 커넥션을 쓴다).
+- 사용자별 상한: 처리가 끝나지 않은(`UPLOADED`·`PROCESSING`) 본인 문서가
+  `PROCESSING_MAX_PENDING_PER_USER`(기본 10)개 이상이면 등록과 재처리가 `429`다. 한 사용자가 느린 URL을
+  쌓아 다른 사용자의 처리를 밀어내지 못하게 한다. 이미 미완료인 문서를 재처리하는 것은 수를 늘리지 않아
+  받는다.
 - `PROCESSING`은 조건부 `UPDATE` 한 번으로 잡는다. 이미 처리 중인 문서는 잡지 못하므로 같은 문서가
   동시에 두 번 처리되지 않는다. 추출(파일 읽기·네트워크)은 트랜잭션 밖에서 하고, 결과는 문서 행을 잠근
   한 트랜잭션에서 기존 세그먼트·본문을 지우고 새로 넣은 뒤 `READY`로 바꾼다. 중간에 실패하면 모두
   되돌리므로 부분 결과가 남지 않는다. 처리 도중 문서가 지워졌거나 다른 처리가 다시 잡았으면 결과를 버린다.
-- 실패하면 `FAILED`와 함께 `failure_code`·`failure_message`(사용자에게 보여 줄 문장)를 남기고, 이전
-  세그먼트·본문은 지운다(세그먼트는 `READY` 문서에만 있다). 원본 PDF 파일은 지우지 않는다.
+- 실패하면 `FAILED`와 함께 `failure_code`·`failure_message`(사용자에게 보여 줄 문장)를 남긴다. 원본
+  PDF 파일과 이전에 성공한 세그먼트·본문은 지우지 않는다(웹 페이지가 사라져 재처리가 실패해도 이미
+  추출한 본문을 잃지 않게).
+- 세그먼트와 상태: segments API는 상태와 상관없이 그 문서에서 마지막으로 성공한 처리의 세그먼트를
+  돌려준다. 처음 처리 전이거나 한 번도 성공하지 못했으면 비어 있다. 재처리 중(`PROCESSING`)이거나
+  재처리가 실패한(`FAILED`) 문서도 이전 세그먼트를 돌려줄 수 있으므로, reader는 `status`로 판단한다.
+  `READY`면 그대로 보여 주고, `FAILED`인데 세그먼트가 있으면 이전 본문을 보여 주되 `failure_message`로
+  마지막 재처리가 실패했음을 함께 알린다.
 - 재처리: `POST /documents/{id}/process`는 본인 문서만(남의 문서·없는 문서는 `404`) `PROCESSING`으로
   잡아 `202`로 돌려주고 백그라운드에서 처리한다. `READY`·`FAILED`·`UPLOADED` 모두 다시 처리할 수 있고,
   이미 `PROCESSING`이면 `409`다.
-- 멈춘 처리: 처리 중 서버가 재시작되면 그 문서는 `PROCESSING`으로 남는다. `PROCESSING`이 된 지
-  `PROCESSING_STALE_SECONDS`(기본 900초)가 지난 문서는 재처리 요청을 받는다. 서버가 등록 직후 꺼져
+- 멈춘 처리: 처리 중 서버가 재시작되면 그 문서는 `PROCESSING`으로 남는다. 처리를 시작한 지
+  `PROCESSING_STALE_SECONDS`(기본 900초)가 지난 문서는 재처리 요청을 받는다. 재처리는 요청에서
+  `PROCESSING`으로 잡은 뒤 차례를 기다리므로, 실제로 시작할 때 `processing_started_at`을 다시 적어 기다린
+  시간은 세지 않는다. 서버가 등록 직후 꺼져
   `UPLOADED`로 남은 문서도 재처리 요청으로 처리한다(자동 재시도는 없다).
 - 세그먼트는 페이지가 아니라 문단 단위다. PRD 5.2에서 세그먼트는 원문과 번역을 잇는 단위이고(2.3 문단
   선택, 2.4 번역) reader는 segments API를 `segment_index` 순으로 나눠 읽으므로, 문단으로 나누고
@@ -111,12 +129,23 @@ FastAPI 기본 형식(`detail` 배열)이다.
 - 전체 텍스트는 `document_contents`에 한 행으로 두며 정규화한 문단을 빈 줄(`\n\n`)로 이은 것이다.
   세그먼트의 `start_offset`·`end_offset`은 이 텍스트 안의 문자(유니코드 코드 포인트) 위치이고 `end`는
   포함하지 않는다. 정규화는 NFC, 제어 문자 제거, 연속 공백·줄바꿈을 공백 하나로 줄이기다.
-- 제목·작성자: 사용자가 정하지 않은 제목(파일 이름·URL 기본값)만 추출한 메타데이터 제목으로 바꾸고,
-  작성자는 비어 있을 때만 채운다. `PATCH`로 바꾼 제목은 재처리해도 그대로다. 문서 언어
+- 제목·작성자: 사용자가 정하지 않은 제목(파일 이름·URL 기본값)과 작성자만 추출한 메타데이터로
+  채운다(`title_is_default`·`author_is_default`). 등록 때 준 값과 `PATCH`로 바꾸거나 지운 값은
+  재처리해도 그대로다. 문서 언어
   (`source_language`)는 감지하지 않는다.
 - PDF(PyMuPDF): 페이지마다 텍스트 블록을 문단 하나로 보고 `page_number`(1부터)를 붙인다. 줄 끝
-  하이픈으로 나뉜 단어는 잇는다. OCR은 하지 않는다. PyMuPDF는 여러 스레드에서 동시에 쓸 수 없으므로
-  한 프로세스 안에서 PDF 추출은 한 번에 하나씩 한다.
+  하이픈으로 나뉜 단어는 잇는다. OCR은 하지 않는다.
+- PDF 추출 격리(`app/extraction/pdf.py`): 작은 파일이 페이지 한 장에서 수 GB를 쓰게 하는 PDF(압축
+  폭탄, 같은 Form XObject를 수없이 그리는 페이지)가 API 프로세스를 죽이지 않도록 문서마다 새 자식
+  프로세스(spawn)에서 추출한다. PyMuPDF가 스레드 안전하지 않은 문제도 함께 피한다. 한도는 다음과 같고
+  넘으면 `PDF_TOO_LARGE`다.
+  - 벽시계 120초(넘으면 자식 프로세스를 죽인다)
+  - 메모리 2GiB(`RLIMIT_AS`. Linux에서만 적용되고 macOS·Windows에서는 아래 측정과 시한으로 막는다)
+  - 페이지 콘텐츠 4MiB: 텍스트를 뽑기 전에 콘텐츠 스트림과 그 페이지가 그리는 Form XObject를 그린
+    횟수만큼(중첩 포함) 더한 크기를 잰다. Flate·ASCIIHex·ASCII85는 한도까지만 풀어 재고, 그 밖의
+    필터(LZW·RunLength 등)는 압축된 크기가 32KiB 이하인 스트림만 풀어 잰다. 글자 하나를 그리는 데
+    1바이트 이상 들므로 페이지 하나의 글자 수도 이 안에 든다.
+  - 추출 글자 수 1천만
 - 웹(Trafilatura): 아래 "웹 페이지 가져오기"로 받은 HTML에서 제목·작성자·발행일(`published_date`)·
   본문을 뽑는다. 문단은 Trafilatura가 나눈 본문 줄이고 `page_number`는 null이다.
 
@@ -125,12 +154,13 @@ FastAPI 기본 형식(`detail` 배열)이다.
 | `PDF_ENCRYPTED` | 암호가 걸린 PDF |
 | `PDF_INVALID` | 손상되어 열 수 없거나 페이지가 없는 PDF |
 | `PDF_NO_TEXT` | 텍스트 층이 없는 PDF(스캔본 등) |
+| `PDF_TOO_LARGE` | 추출 한도(시간·메모리·페이지 콘텐츠 크기·글자 수)를 넘는 PDF |
 | `FILE_MISSING` | 저장소에 원본 파일이 없음 |
-| `URL_BLOCKED` | 내부망 주소(리다이렉트 포함)이거나 http·https가 아닌 주소 |
+| `URL_BLOCKED` | 내부망 IP 리터럴·`localhost`·점 없는 이름(리다이렉트 포함), http·https가 아닌 주소, 80·443이 아닌 포트 |
 | `ROBOTS_DISALLOWED` | robots.txt가 허용하지 않거나 확인할 수 없음(접근 정책) |
 | `FETCH_TIMEOUT` | 연결·응답 시간 초과 |
 | `FETCH_HTTP_ERROR` | 200이 아닌 응답(401·403·404·5xx 등, 메시지에 상태 코드) |
-| `FETCH_FAILED` | DNS 실패, 연결 거부, 잘못된 주소 형식 |
+| `FETCH_FAILED` | DNS 실패, 내부 주소로 해석되는 이름, 연결 거부, 잘못된 주소 형식 |
 | `TOO_MANY_REDIRECTS` | 리다이렉트 5번 초과 |
 | `RESPONSE_TOO_LARGE` | `FETCH_MAX_BYTES` 초과 |
 | `UNSUPPORTED_CONTENT_TYPE` | HTML(`text/html`, `application/xhtml+xml`)이 아니거나 압축된 응답 |
@@ -152,15 +182,23 @@ FastAPI 기본 형식(`detail` 배열)이다.
 - DNS 리바인딩: 해석과 검사를 TCP 연결 직전에 하고, 검사를 통과한 IP 리터럴로 직접 연결한다(다시
   해석하지 않는다). TLS 인증서 검증·SNI와 `Host` 헤더는 원래 호스트 이름을 쓴다. 프록시 환경변수는 쓰지
   않는다.
+- 포트: 주소 검사를 통과해도 80·443 포트로만 연결한다(외부 호스트의 포트 스캔 방지).
+- 오라클 방지: 사용자에게 보이는 `failure_message`에는 호스트 이름이나 해석한 IP를 넣지 않는다(로그에만
+  남긴다). DNS로 내부 주소가 나오는 이름은 DNS 실패와 같은 `FETCH_FAILED`·같은 문장으로 남겨, 서버의
+  내부 DNS에 어떤 이름이 있는지 알아낼 수 없게 한다.
 - 리다이렉트(301·302·303·307·308)는 5번까지 직접 따라가며 홉마다 위 검사를 모두 다시 한다.
-- 제한: 연결·읽기 타임아웃과 응답 하나의 시간 상한(`FETCH_TIMEOUT_SECONDS`, 바이트를 조금씩 흘려
+- 제한: 가져오기 한 번 전체(robots.txt·리다이렉트·상태줄·헤더·본문)의 시간 상한
+  (`FETCH_TIMEOUT_SECONDS`. 소켓 읽기·쓰기 대기마다 남은 시간으로 줄이므로 헤더나 본문을 조금씩 흘려
   보내는 응답도 끊는다), 크기 상한(`FETCH_MAX_BYTES`, `Content-Length`로 먼저 거르고 스트리밍하며 넘으면
   중단), `Content-Type`은 HTML만, `Accept-Encoding: identity`로 요청하고 압축 응답은 거부한다.
-- robots.txt(RFC 9309): 요청하는 출처(스킴·호스트·포트)마다 먼저 `/robots.txt`를 같은 방어를 거쳐
-  가져온다. User-Agent는 `BariRead/0.1`이고 규칙은 `User-agent: BariRead`(없으면 `*`)를 따른다.
+- robots.txt(RFC 9309, `app/extraction/robots.py`): 요청하는 출처(스킴·호스트·포트)마다 먼저
+  `/robots.txt`를 같은 방어를 거쳐 가져온다. User-Agent는 `BariRead/0.1`이고, 제품 토큰이 `BariRead`인
+  그룹(대소문자 무시, 여러 개면 합친다)을, 없으면 `*` 그룹을 따른다. 경로(쿼리 포함)에 맞는 규칙 중
+  가장 긴 것이 이기고 길이가 같으면 `Allow`가 이긴다. `*`(임의 문자열)와 끝의 `$`를 지원하고 퍼센트
+  인코딩은 같은 형태로 맞춰 비교한다.
   4xx면 제한 없음, 5xx 등으로 확인할 수 없으면 모두 금지로 본다. 연결 자체가 안 되면 그 사유
   (`URL_BLOCKED`·`FETCH_FAILED`·`FETCH_TIMEOUT`)로 실패한다.
-- `FETCH_ALLOW_PRIVATE_HOSTS=true`는 호스트 이름·IP 검사를 끈다. 로컬 테스트 서버(루프백)로 실제 추출을
+- `FETCH_ALLOW_PRIVATE_HOSTS=true`는 호스트 이름·IP·포트 검사를 끈다. 로컬 테스트 서버(루프백)로 실제 추출을
   시험하기 위한 것이며 기본값은 차단이다.
 - 가져온 본문은 그 문서 소유자의 세그먼트·본문으로만 저장되고 다른 사용자에게 공개하지 않는다(PRD 9.2).
 
@@ -211,7 +249,7 @@ audience `authenticated`, 만료(`exp`)와 `sub`(UUID) 존재를 검증하고, �
   - `0003`: `documents.content_hash`와 중복 등록 방지 UNIQUE 부분 인덱스
     (`(user_id, content_hash)`, `(user_id, source_url)`, 각각 값이 NULL이 아닐 때)
   - `0004`: 처리 결과 컬럼 `documents.failure_code`·`failure_message`·`processing_started_at`·
-    `published_date`·`title_is_default`(기존 행은 `false`: 사용자가 정한 제목으로 본다)
+    `published_date`·`title_is_default`·`author_is_default`(기존 행은 `false`: 사용자가 정한 값으로 본다)
 - 스키마를 바꿀 때: 모델을 고치고 `uv run alembic revision --autogenerate -m "..."`로 초안을 만든
   뒤 검토해서 커밋한다.
 - `users`에는 `password_hash`가 없다(Supabase Auth가 관리). `users.id`는 Supabase
@@ -248,7 +286,8 @@ API 테스트(`test_users.py`, `test_documents.py`, `test_reading_sessions.py`, 
 문서 처리 테스트는 외부 네트워크를 쓰지 않는다.
 
 - PDF는 `tests/pdfs.py`가 PyMuPDF로 만든 실제 파일이다(텍스트 PDF, AES-256 암호 PDF, 이미지만 있는 PDF,
-  손상된 PDF).
+  손상된 PDF, 압축 폭탄, Form XObject 반복 폭탄). 메모리 한도 테스트는 `RLIMIT_AS`가 적용되는 Linux에서만
+  돈다.
 - 웹은 `tests/local_site.py`의 로컬 `http.server`(127.0.0.1)로 정상 글, robots.txt 금지, 내부 주소로의
   리다이렉트, 느린 응답, 큰 응답을 실제로 주고받는다. 기본 설정에서 이 서버가 차단되는지 확인하고,
   가져오기가 필요한 테스트만 `FETCH_ALLOW_PRIVATE_HOSTS`를 켜거나 127.0.0.1 하나만 허용하도록 주소

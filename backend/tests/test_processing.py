@@ -361,20 +361,22 @@ def test_reprocess_failed_document_after_cause_is_fixed(
     assert (doc["status"], doc["failure_code"], doc["failure_message"]) == ("READY", None, None)
 
 
-def test_failed_reprocess_removes_previous_segments(
+def test_failed_reprocess_keeps_last_successful_result(
     web_api: Api, site: LocalSite, alice: uuid.UUID
 ) -> None:
+    # 웹 페이지가 사라져 재처리가 실패해도 이미 추출한 본문을 잃지 않는다.
     headers = user_headers(alice)
     site.routes["/article"] = respond()
     doc_id = register_url(web_api, headers, site.url("/article")).json()["id"]
-    assert get_segments(web_api, headers, doc_id)
+    before = get_segments(web_api, headers, doc_id)
+    content_before = stored_contents(web_api, doc_id)
 
     site.routes["/article"] = respond("gone", status=404)
     assert reprocess(web_api, headers, doc_id).status_code == 202
     doc = get_document(web_api, headers, doc_id)
     assert (doc["status"], doc["failure_code"]) == ("FAILED", "FETCH_HTTP_ERROR")
-    assert get_segments(web_api, headers, doc_id) == []
-    assert stored_contents(web_api, doc_id) == []
+    assert get_segments(web_api, headers, doc_id) == before
+    assert stored_contents(web_api, doc_id) == content_before
 
 
 def test_reprocess_conflict_and_stale_processing(api: Api, alice: uuid.UUID) -> None:
@@ -418,12 +420,13 @@ def test_failed_save_leaves_no_partial_segments(
         return SegmentedText(content="new text", segments=[draft, draft])
 
     monkeypatch.setattr(processing, "segment_paragraphs", broken_segments)
+    before = get_segments(api, headers, doc_id)
     assert reprocess(api, headers, doc_id).status_code == 202
     doc = get_document(api, headers, doc_id)
     assert (doc["status"], doc["failure_code"]) == ("FAILED", "INTERNAL_ERROR")
-    # 새 결과 일부가 남거나 옛 결과와 섞이지 않는다.
-    assert get_segments(api, headers, doc_id) == []
-    assert stored_contents(api, doc_id) == []
+    # 새 결과 일부가 남거나 옛 결과와 섞이지 않고, 지난 결과가 그대로 있다.
+    assert get_segments(api, headers, doc_id) == before
+    assert [s["original_text"] for s in before] == [p for page in pdfs.SAMPLE_PAGES for p in page]
 
 
 def test_unexpected_error_fails_with_internal_error(
@@ -476,6 +479,123 @@ def test_registration_job_skips_document_already_processed(api: Api, alice: uuid
         api.app.state.engine, api.app.state.storage, api.settings, uuid.UUID(doc_id)
     )
     assert get_segments(api, headers, doc_id) == before
+
+
+def test_processing_start_time_is_refreshed_when_job_starts(api: Api, alice: uuid.UUID) -> None:
+    # 재처리는 요청에서 잡은 뒤 차례를 기다린다. 기다린 시간으로 멈춘 처리로 오인하지 않도록 실제로
+    # 시작할 때 processing_started_at을 다시 적는다.
+    headers = user_headers(alice)
+    doc_id = uuid.UUID(upload(api, headers, data=pdfs.text_pdf()).json()["id"])
+    engine = api.app.state.engine
+    with Session(engine) as session:
+        claim = processing.claim_document(
+            session, doc_id, stale_after_seconds=api.settings.processing_stale_seconds
+        )
+    assert claim is not None
+    with Session(engine) as session:
+        started = processing._start(session, claim)
+    assert started is not None and started.started_at > claim.started_at
+    # 다시 적은 뒤에는 처음 잡은 시각으로는 결과를 저장하지 못한다(다른 처리로 본다).
+    processing.run_claimed(engine, api.app.state.storage, api.settings, claim)
+    assert get_document(api, headers, str(doc_id))["status"] == "PROCESSING"
+    processing.run_claimed(engine, api.app.state.storage, api.settings, started)
+    assert get_document(api, headers, str(doc_id))["status"] == "READY"
+
+
+def test_pending_documents_per_user_are_capped(
+    make_api: Callable[..., Api], alice: uuid.UUID
+) -> None:
+    api = make_api(processing_max_pending_per_user=2)
+    headers = user_headers(alice)
+    first = upload(api, headers, data=pdfs.text_pdf(title="a")).json()["id"]
+    second = upload(api, headers, data=pdfs.text_pdf(title="b")).json()["id"]
+    done = upload(api, headers, data=pdfs.text_pdf(title="c")).json()["id"]
+    # 처리가 끝나지 않은 문서 두 개(서버 재시작 등으로 UPLOADED·PROCESSING에 남은 상황)
+    run_sql(api, "UPDATE documents SET status = 'UPLOADED' WHERE id = %s", (first,))
+    run_sql(
+        api,
+        "UPDATE documents SET status = 'PROCESSING', processing_started_at = now() - "
+        "interval '1 hour' WHERE id = %s",
+        (second,),
+    )
+
+    response = register_url(api, headers, "https://example.com/more")
+    assert response.status_code == 429
+    assert reprocess(api, headers, done).status_code == 429
+    # 이미 미완료인 문서를 다시 처리하는 것은 수를 늘리지 않으므로 받는다.
+    assert reprocess(api, headers, first).status_code == 202
+    assert reprocess(api, headers, second).status_code == 202
+    # 처리가 끝나면 다시 등록할 수 있고, 다른 사용자는 영향을 받지 않는다.
+    assert register_url(api, headers, "https://example.com/more").status_code == 201
+    assert register_url(api, user_headers(uuid.uuid4()), "https://example.com/x").status_code == 201
+
+
+def test_author_changed_by_user_is_not_overwritten(api: Api, alice: uuid.UUID) -> None:
+    headers = user_headers(alice)
+    doc_id = upload(api, headers, data=pdfs.text_pdf()).json()["id"]
+    assert get_document(api, headers, doc_id)["author"] == pdfs.SAMPLE_AUTHOR
+    # 사용자가 작성자를 지운 뒤 재처리해도 메타데이터로 다시 채우지 않는다.
+    api.client.patch(f"{DOCUMENTS}/{doc_id}", headers=headers, json={"author": None})
+    assert reprocess(api, headers, doc_id).status_code == 202
+    assert get_document(api, headers, doc_id)["author"] is None
+
+
+def test_slow_processing_does_not_block_api_or_hold_connections(
+    make_api: Callable[..., Api], site: LocalSite, alice: uuid.UUID
+) -> None:
+    # 느린 글 20개를 등록해도 다른 요청이 막히지 않고, 처리는 PROCESSING_CONCURRENCY개씩만 돈다.
+    api = make_api(
+        fetch_allow_private_hosts=True,
+        fetch_timeout_seconds=10,
+        processing_max_pending_per_user=100,
+    )
+    assert api.settings.processing_concurrency == 4
+    release = threading.Event()
+    count = 20
+    for i in range(count):
+        site.routes[f"/slow/{i}"] = wait_then(release, respond())
+    headers = user_headers(alice)
+    try:
+        with live_server(api.app) as base, httpx.Client(base_url=base, timeout=5) as client:
+            ids = []
+            for i in range(count):
+                created = client.post(
+                    DOCUMENTS, headers=headers, json={"url": site.url(f"/slow/{i}")}
+                )
+                assert created.status_code == 201
+                ids.append(created.json()["id"])
+
+            deadline = time.monotonic() + 5
+            while len([p for p in site.paths() if p.startswith("/slow/")]) < 4:
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            time.sleep(0.3)
+            assert len([p for p in site.paths() if p.startswith("/slow/")]) == 4
+
+            started = time.monotonic()
+            other = client.get(DOCUMENTS, headers=user_headers(uuid.uuid4()))
+            assert other.status_code == 200
+            assert time.monotonic() - started < 1
+            # 요청 세션이 트랜잭션을 연 채(커넥션을 쥔 채) 남지 않는다.
+            with psycopg.connect(api.dsn) as conn:
+                idle = conn.execute(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                    "AND state = 'idle in transaction' AND pid <> pg_backend_pid()"
+                ).fetchone()[0]
+            assert idle == 0
+
+            release.set()
+            deadline = time.monotonic() + 15
+            for doc_id in ids:
+                while client.get(f"{DOCUMENTS}/{doc_id}", headers=headers).json()["status"] in (
+                    "UPLOADED",
+                    "PROCESSING",
+                ):
+                    assert time.monotonic() < deadline, "처리가 끝나지 않았다"
+                    time.sleep(0.02)
+    finally:
+        release.set()
+    assert {get_document(api, headers, i)["status"] for i in ids} == {"READY"}
 
 
 def test_processing_deleted_document_is_ignored(api: Api, alice: uuid.UUID) -> None:

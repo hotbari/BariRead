@@ -83,6 +83,7 @@ def register_pdf_document(
         title=title or DEFAULT_TITLE,
         title_is_default=title_is_default,
         author=author,
+        author_is_default=author is None,
         document_type="PDF",
         file_path=key,
         content_hash=content_hash,
@@ -123,6 +124,7 @@ def register_url_document(
         title=title or url,
         title_is_default=title is None,
         author=author,
+        author_is_default=author is None,
         source_url=url,
         document_type="WEB",
         status="UPLOADED",
@@ -144,12 +146,14 @@ def list_documents(session: Session, user_id: uuid.UUID) -> list[Document]:
 def update_document(
     session: Session, user_id: uuid.UUID, document_id: uuid.UUID, changes: dict[str, Any]
 ) -> Document:
-    """changes의 키(title, author)만 바꾼다. 바꾼 제목은 처리 결과로 덮어쓰지 않는다."""
+    """changes의 키(title, author)만 바꾼다. 바꾼 제목·작성자는 처리 결과로 덮어쓰지 않는다."""
     document = get_owned_document(session, user_id, document_id)
     for field, value in changes.items():
         setattr(document, field, value)
     if "title" in changes:
         document.title_is_default = False
+    if "author" in changes:
+        document.author_is_default = False
     session.commit()
     return document
 

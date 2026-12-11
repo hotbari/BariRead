@@ -98,6 +98,20 @@ def drip(stop: threading.Event, interval: float) -> Handler:
     return handle
 
 
+def drip_headers(stop: threading.Event, interval: float) -> Handler:
+    """상태줄과 헤더를 interval초마다 1바이트씩 보낸다(헤더 단계 slowloris)."""
+
+    def handle(request: BaseHTTPRequestHandler) -> None:
+        head = b"HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n" + b"X-Pad: " + b"a" * 10_000
+        for byte in head:
+            if stop.wait(interval):
+                return
+            request.wfile.write(bytes([byte]))
+            request.wfile.flush()
+
+    return handle
+
+
 def stream_bytes(size: int, *, declare_length: bool) -> Handler:
     """size바이트 HTML을 64KiB씩 보낸다.
 

@@ -110,6 +110,10 @@ class Document(Base):
     title_is_default: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
+    # author도 같다. 사용자가 정하거나 지운(PATCH null) 작성자는 추출 결과로 바꾸지 않는다.
+    author_is_default: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
 
     __table_args__ = (
         CheckConstraint(_in("document_type", DOCUMENT_TYPES), name="ck_documents_document_type"),

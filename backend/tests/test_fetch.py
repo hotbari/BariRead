@@ -7,6 +7,7 @@
 """
 
 import socket
+import threading
 import time
 from ipaddress import ip_address
 
@@ -19,6 +20,7 @@ from tests.local_site import (
     ARTICLE_HTML,
     LocalSite,
     drip,
+    drip_headers,
     redirect_to,
     respond,
     stream_bytes,
@@ -119,25 +121,27 @@ def test_host_name_check_allows_public_names(host: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "url_template",
+    ("url_template", "code"),
     [
-        "http://127.0.0.1:{port}/article",
-        "http://localhost:{port}/article",
-        "http://127.1:{port}/article",  # 점이 있는 축약 표기: DNS 해석 결과로 차단
-        "http://2130706433:{port}/article",
-        "http://0x7f000001:{port}/article",
-        "http://[::1]:{port}/article",
-        "http://[::ffff:127.0.0.1]:{port}/article",
-        "http://0177.0.0.1:{port}/article",  # 8진 점 표기: 주소 형식 오류로 거부
+        ("http://127.0.0.1:{port}/article", "URL_BLOCKED"),
+        ("http://localhost:{port}/article", "URL_BLOCKED"),
+        # 점이 있는 축약 표기: 해석 결과가 내부 주소라 DNS 실패와 같은 사유로 차단
+        ("http://127.1:{port}/article", "FETCH_FAILED"),
+        ("http://2130706433:{port}/article", "URL_BLOCKED"),
+        ("http://0x7f000001:{port}/article", "URL_BLOCKED"),
+        ("http://[::1]:{port}/article", "URL_BLOCKED"),
+        ("http://[::ffff:127.0.0.1]:{port}/article", "URL_BLOCKED"),
+        ("http://0177.0.0.1:{port}/article", "FETCH_FAILED"),  # 8진 점 표기: 주소 형식 오류
     ],
 )
-def test_default_blocks_loopback_without_any_request(site: LocalSite, url_template: str) -> None:
+def test_default_blocks_loopback_without_any_request(
+    site: LocalSite, url_template: str, code: str
+) -> None:
     site.routes["/article"] = respond()
     site.routes["/robots.txt"] = respond("", content_type="text/plain")
     error = fetch_error(url_template.format(port=site.port))
-    assert error.code in {"URL_BLOCKED", "FETCH_FAILED"}
-    if "0177" not in url_template:
-        assert error.code == "URL_BLOCKED"
+    assert error.code == code
+    assert "127" not in error.message
     # robots.txt를 포함해 어떤 요청도 서버에 닿지 않았다.
     assert site.requests == []
 
@@ -146,9 +150,12 @@ def test_name_resolving_to_private_address_is_blocked(
     site: LocalSite, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     site.routes["/article"] = respond()
-    monkeypatch.setattr(fetch, "resolve_host", lambda host, port: ["127.0.0.1"])
-    error = fetch_error(f"http://news.example:{site.port}/article")
-    assert error.code == "URL_BLOCKED"
+    monkeypatch.setattr(fetch, "resolve_host", lambda host, port: ["10.20.30.40"])
+    error = fetch_error(f"http://db.corp.example:{site.port}/article")
+    # 내부 DNS에 이름이 있는지 드러내지 않도록 DNS 실패와 같은 사유·문장으로 남긴다.
+    dns_failure = fetch_error("http://no-such-host.example/")
+    assert (error.code, error.message) == (dns_failure.code, dns_failure.message)
+    assert "10.20.30.40" not in error.message and "corp" not in error.message
     assert site.requests == []
 
 
@@ -162,7 +169,7 @@ def test_name_with_any_private_address_is_blocked(
         httpcore.SyncBackend, "connect_tcp", lambda self, host, *a, **k: connected.append(host)
     )
     error = fetch_error(f"http://news.example:{site.port}/article")
-    assert error.code == "URL_BLOCKED"
+    assert error.code == "FETCH_FAILED"
     assert connected == []
 
 
@@ -197,7 +204,7 @@ def test_connects_to_the_checked_ip_without_resolving_again(
     monkeypatch.setattr(httpcore.SyncBackend, "connect_tcp", record_connect)
     # robots.txt 요청이 첫 해석(127.0.0.1)을 쓰고, 본문 요청은 새 연결이라 다시 해석·검사한다.
     error = fetch_error(f"http://news.example:{site.port}/article")
-    assert error.code == "URL_BLOCKED"
+    assert error.code == "FETCH_FAILED"
     # 실제 소켓 연결은 검사를 통과한 IP 리터럴로만 했다(호스트 이름을 다시 해석하지 않는다).
     assert connected == ["127.0.0.1"]
     assert resolved == ["news.example", "news.example"]
@@ -244,8 +251,34 @@ def test_redirect_to_name_resolving_to_private_is_blocked(
 
     monkeypatch.setattr(fetch, "resolve_host", dns)
     site.routes["/start"] = redirect_to("http://metadata.example/latest/meta-data/", status=307)
-    assert fetch_error(site.url("/start")).code == "URL_BLOCKED"
+    assert fetch_error(site.url("/start")).code == "FETCH_FAILED"
     assert site.paths() == ["/robots.txt", "/start"]
+
+
+def test_allow_private_hosts_also_allows_any_port(site: LocalSite) -> None:
+    # FETCH_ALLOW_PRIVATE_HOSTS는 로컬 테스트 서버(임의 포트)용이라 포트 검사도 끈다.
+    site.routes["/article"] = respond()
+    assert site.port not in fetch.ALLOWED_PORTS
+    fetcher(allow_private_hosts=True).fetch_html(site.url("/article"))
+
+
+def test_only_ports_80_and_443_are_allowed(
+    site: LocalSite, monkeypatch: pytest.MonkeyPatch, public_test_server: None
+) -> None:
+    # 공인 주소라도 다른 포트로는 연결하지 않는다(외부 포트 스캔 방지).
+    connected: list[int] = []
+    real_connect = httpcore.SyncBackend.connect_tcp
+
+    def record_connect(self, host: str, port: int, *args, **kwargs):  # type: ignore[no-untyped-def]
+        connected.append(port)
+        return real_connect(self, host, port, *args, **kwargs)
+
+    monkeypatch.setattr(httpcore.SyncBackend, "connect_tcp", record_connect)
+    for port in (22, 8080):
+        site.routes["/start"] = redirect_to(f"http://127.0.0.1:{port}/")
+        error = fetch_error(site.url("/start"))
+        assert error.code == "URL_BLOCKED"
+        assert port not in connected
 
 
 def test_redirects_are_followed_up_to_the_limit(site: LocalSite) -> None:
@@ -282,6 +315,24 @@ def test_robots_disallow_all(site: LocalSite) -> None:
     site.routes["/article"] = respond()
     assert fetch_error(site.url("/article"), allow_private_hosts=True).code == "ROBOTS_DISALLOWED"
     assert "/article" not in site.paths()
+
+
+def test_robots_longest_rule_wins_over_file_order(site: LocalSite) -> None:
+    # RFC 9309: 앞에 있는 짧은 Allow보다 더 긴 Disallow가 이긴다.
+    site.routes["/robots.txt"] = respond(
+        "User-agent: *\nAllow: /a\nDisallow: /article\nDisallow: /*.html$\n",
+        content_type="text/plain",
+    )
+    site.routes["/article"] = respond()
+    site.routes["/about"] = respond()
+    site.routes["/news/page.html"] = respond()
+    assert fetch_error(site.url("/article"), allow_private_hosts=True).code == "ROBOTS_DISALLOWED"
+    assert fetch_error(site.url("/news/page.html"), allow_private_hosts=True).code == (
+        "ROBOTS_DISALLOWED"
+    )
+    fetcher(allow_private_hosts=True).fetch_html(site.url("/about"))
+    # 금지된 글은 요청하지 않았다(가져오기마다 robots.txt를 새로 읽는다).
+    assert [p for p in site.paths() if p != "/robots.txt"] == ["/about"]
 
 
 def test_robots_rules_for_other_agents_do_not_apply(site: LocalSite) -> None:
@@ -381,6 +432,24 @@ def test_dripping_body_hits_total_deadline(site: LocalSite) -> None:
     error = fetch_error(site.url("/drip"), allow_private_hosts=True)
     assert error.code == "FETCH_TIMEOUT"
     assert time.monotonic() - started < 3 * TIMEOUT
+
+
+def test_dripping_headers_hit_total_deadline(site: LocalSite) -> None:
+    # 상태줄·헤더를 바이트마다 읽기 타임아웃보다 짧게 끊어 보내도 전체 시간 상한에 걸린다.
+    site.routes["/drip-headers"] = drip_headers(site.stop, interval=TIMEOUT / 5)
+    started = time.monotonic()
+    error = fetch_error(site.url("/drip-headers"), allow_private_hosts=True)
+    assert error.code == "FETCH_TIMEOUT"
+    assert time.monotonic() - started < 3 * TIMEOUT
+
+
+def test_deadline_covers_robots_and_article_together(site: LocalSite) -> None:
+    # robots.txt와 본문이 각각은 상한 안에 오더라도 합쳐서 넘으면 중단한다.
+    delay = threading.Event()
+    site.routes["/robots.txt"] = lambda r: (delay.wait(TIMEOUT * 0.7), respond("")(r))
+    site.routes["/article"] = lambda r: (delay.wait(TIMEOUT * 0.7), respond()(r))
+    error = fetch_error(site.url("/article"), allow_private_hosts=True)
+    assert error.code == "FETCH_TIMEOUT"
 
 
 def test_connection_refused_is_fetch_failed() -> None:

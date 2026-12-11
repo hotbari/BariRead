@@ -1,7 +1,9 @@
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Any
 
+import anyio
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -151,6 +153,35 @@ async def read_document_input(
     )
 
 
+async def _run_processing(
+    limiter: anyio.CapacityLimiter, job: Callable[..., None], *args: Any
+) -> None:
+    # 처리 전용 한도(PROCESSING_CONCURRENCY)로 스레드에서 돌린다. 차례를 기다리는 동안에는 스레드도
+    # DB 커넥션도 쥐지 않는다.
+    await anyio.to_thread.run_sync(job, *args, limiter=limiter)
+
+
+def _schedule_processing(
+    request: Request, background_tasks: BackgroundTasks, job: Callable[..., None], *args: Any
+) -> None:
+    state = request.app.state
+    background_tasks.add_task(
+        _run_processing, state.processing_limiter, job, state.engine, state.storage, *args
+    )
+
+
+def _ensure_pending_capacity(
+    session: Session, user_id: uuid.UUID, settings: Settings, exclude: uuid.UUID | None = None
+) -> None:
+    # 한 사용자가 처리 대기열을 독차지해 다른 사용자의 처리가 밀리지 않게 한다.
+    pending = processing.count_pending(session, user_id, exclude=exclude)
+    if pending >= settings.processing_max_pending_per_user:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "처리를 기다리는 문서가 너무 많다. 앞선 문서의 처리가 끝난 뒤 다시 시도해 달라",
+        )
+
+
 def _default_pdf_title(filename: str | None) -> str | None:
     if not filename:
         return None
@@ -196,6 +227,7 @@ CREATE_REQUEST_BODY = {
     openapi_extra={"requestBody": CREATE_REQUEST_BODY},
     responses={
         409: {"model": DuplicateDocument, "description": "같은 파일 또는 같은 URL을 이미 등록함"},
+        429: {"model": ErrorDetail, "description": "처리가 끝나지 않은 본인 문서가 너무 많음"},
         413: {"model": ErrorDetail, "description": "파일이 MAX_UPLOAD_BYTES보다 큼"},
         415: {"model": ErrorDetail, "description": "PDF가 아니거나 지원하지 않는 Content-Type"},
         422: {
@@ -219,8 +251,10 @@ def create_document(
 
     등록 직후 status는 UPLOADED이며, 응답을 보낸 뒤 백그라운드에서 본문 추출을 시작한다
     (PROCESSING → READY 또는 FAILED). 같은 사용자가 같은 파일(SHA-256)이나 같은 정규화 URL을 다시
-    등록하면 409와 기존 문서 id를 돌려준다.
+    등록하면 409와 기존 문서 id를 돌려준다. 처리가 끝나지 않은(UPLOADED·PROCESSING) 본인 문서가
+    PROCESSING_MAX_PENDING_PER_USER(기본 10)개 이상이면 429다.
     """
+    _ensure_pending_capacity(session, user.id, settings)
     if isinstance(payload, PdfUpload):
         document = service.register_pdf_document(
             session,
@@ -236,8 +270,11 @@ def create_document(
             session, user_id=user.id, url=payload.url, title=payload.title, author=payload.author
         )
     response = DocumentRead.model_validate(document)
-    background_tasks.add_task(
-        processing.process_document, request.app.state.engine, storage, settings, document.id
+    # 백그라운드 작업은 응답 뒤에도 이 요청의 의존성이 열린 채로 돈다. 요청 세션의 커넥션을 먼저
+    # 풀에 돌려준다(처리가 오래 걸려도 커넥션을 쥐고 있지 않게).
+    session.close()
+    _schedule_processing(
+        request, background_tasks, processing.process_document, settings, document.id
     )
     return response
 
@@ -291,6 +328,7 @@ def delete_document(
     responses={
         **NOT_FOUND,
         409: {"model": ErrorDetail, "description": "이미 처리 중(PROCESSING)인 문서"},
+        429: {"model": ErrorDetail, "description": "처리가 끝나지 않은 본인 문서가 너무 많음"},
     },
 )
 def reprocess_document(
@@ -299,15 +337,18 @@ def reprocess_document(
     background_tasks: BackgroundTasks,
     user: Annotated[CurrentUser, Depends(get_current_user)],
     session: Annotated[Session, Depends(get_session)],
-    storage: Annotated[Storage, Depends(get_storage)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> DocumentRead:
     """문서를 다시 처리한다. 상태를 PROCESSING으로 바꿔 돌려주고 백그라운드에서 추출한다.
 
-    처리가 성공하면 기존 세그먼트·본문을 새 결과로 바꾸고(READY), 실패하면 지운다(FAILED).
+    처리가 성공하면 기존 세그먼트·본문을 새 결과로 바꾸고(READY), 실패하면(FAILED) 기존 결과를
+    그대로 둔다.
     이미 PROCESSING이면 409다. 단 PROCESSING이 된 지 PROCESSING_STALE_SECONDS(기본 900초)가
-    지났으면 멈춘 처리(서버 재시작 등)로 보고 다시 처리한다.
+    지났으면 멈춘 처리(서버 재시작 등)로 보고 다시 처리한다. 이 문서 말고도 처리가 끝나지 않은
+    본인 문서가 PROCESSING_MAX_PENDING_PER_USER개 이상이면 429다.
     """
+    service.get_owned_document(session, user.id, document_id)  # 없거나 남의 문서면 404
+    _ensure_pending_capacity(session, user.id, settings, exclude=document_id)
     claim = processing.claim_document(
         session,
         document_id,
@@ -315,13 +356,11 @@ def reprocess_document(
         user_id=user.id,
     )
     if claim is None:
-        service.get_owned_document(session, user.id, document_id)  # 없거나 남의 문서면 404
         raise HTTPException(status.HTTP_409_CONFLICT, "이미 처리 중인 문서다")
     document = service.get_owned_document(session, user.id, document_id)
     response = DocumentRead.model_validate(document)
-    background_tasks.add_task(
-        processing.run_claimed, request.app.state.engine, storage, settings, claim
-    )
+    session.close()  # create_document와 같은 이유
+    _schedule_processing(request, background_tasks, processing.run_claimed, settings, claim)
     return response
 
 

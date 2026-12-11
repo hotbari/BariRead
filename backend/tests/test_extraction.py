@@ -1,15 +1,14 @@
 """본문 추출(PDF·HTML)과 세그먼트 분할을 DB 없이 검증한다. PDF는 PyMuPDF로 만든 실제 파일이다."""
 
-import threading
+import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 import pytest
 
-from app.extraction import ExtractionError, Paragraph, normalize_text, pdf, segment_paragraphs
+from app.extraction import ExtractionError, Paragraph, normalize_text, segment_paragraphs
 from app.extraction.fetch import FetchedPage
-from app.extraction.pdf import extract_pdf
+from app.extraction.pdf import PdfLimits, extract_pdf
 from app.extraction.web import extract_html
 from tests import local_site, pdfs
 
@@ -75,31 +74,51 @@ def test_extract_pdf_failures_have_reason(data: bytes, code: str) -> None:
     assert info.value.message
 
 
-def test_pdf_extraction_runs_one_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    # PyMuPDF는 스레드 안전하지 않다. 백그라운드 처리 스레드 여러 개가 동시에 들어오지 않아야 한다.
-    active = 0
-    peak = 0
-    counter = threading.Lock()
-    real = pdf._extract_pdf
+@pytest.mark.parametrize(
+    "data",
+    [pdfs.flate_bomb_pdf(), pdfs.xobject_bomb_pdf()],
+    ids=["flate-bomb", "xobject-repeat-bomb"],
+)
+def test_pdf_bombs_are_rejected_before_text_extraction(data: bytes) -> None:
+    assert len(data) < 64 * 1024
+    started = time.monotonic()
+    with pytest.raises(ExtractionError) as info:
+        extract_pdf(data)
+    assert info.value.code == "PDF_TOO_LARGE"
+    # 텍스트를 뽑기 전에 콘텐츠 크기로 거르므로 금방 끝난다. 거르지 않고 뽑으면 압축 폭탄은
+    # 2백만 자에 7초·1.5GB(macOS 실측), XObject 폭탄은 7초·1GB가 든다.
+    assert time.monotonic() - started < 10
 
-    def tracked(data: bytes):  # type: ignore[no-untyped-def]
-        nonlocal active, peak
-        with counter:
-            active += 1
-            peak = max(peak, active)
-        time.sleep(0.02)
-        try:
-            return real(data)
-        finally:
-            with counter:
-                active -= 1
 
-    monkeypatch.setattr(pdf, "_extract_pdf", tracked)
-    data = pdfs.text_pdf()
-    with ThreadPoolExecutor(max_workers=6) as executor:
-        results = list(executor.map(extract_pdf, [data] * 6))
-    assert peak == 1
-    assert all(len(r.paragraphs) == 3 for r in results)
+def test_small_repeated_xobject_is_allowed() -> None:
+    # 같은 Form XObject를 몇 번 그리는 정상 PDF는 통과한다.
+    extracted = extract_pdf(pdfs.xobject_bomb_pdf(repeat=3))
+    assert len(extracted.paragraphs) >= 3
+
+
+def test_pdf_text_char_limit() -> None:
+    with pytest.raises(ExtractionError) as info:
+        extract_pdf(pdfs.text_pdf(), PdfLimits(max_text_chars=50))
+    assert info.value.code == "PDF_TOO_LARGE"
+
+
+def test_pdf_extraction_time_limit_kills_child() -> None:
+    # 자식 프로세스가 시한 안에 답하지 않으면 죽이고 PDF_TOO_LARGE로 남긴다.
+    with pytest.raises(ExtractionError) as info:
+        extract_pdf(
+            pdfs.flate_bomb_pdf(4_000_000),
+            PdfLimits(timeout_seconds=0.5, page_content_bytes=10**9),
+        )
+    assert info.value.code == "PDF_TOO_LARGE"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="RLIMIT_AS는 Linux에서만 적용된다")
+def test_pdf_extraction_memory_limit() -> None:
+    # 콘텐츠 측정을 끄고(예산을 크게) 메모리 한도만으로 폭탄을 막는다.
+    limits = PdfLimits(memory_bytes=768 * 1024 * 1024, page_content_bytes=10**9, timeout_seconds=60)
+    with pytest.raises(ExtractionError) as info:
+        extract_pdf(pdfs.flate_bomb_pdf(), limits)
+    assert info.value.code == "PDF_TOO_LARGE"
 
 
 # --- HTML(Trafilatura) ---

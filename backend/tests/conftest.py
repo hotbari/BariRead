@@ -61,14 +61,16 @@ def no_external_dns(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def public_test_server(monkeypatch: pytest.MonkeyPatch) -> None:
-    """127.0.0.1(로컬 테스트 서버) 하나만 공인 주소처럼 취급하고 다른 주소는 실제 정책으로 검사한다.
+def public_test_server(monkeypatch: pytest.MonkeyPatch, site: LocalSite) -> None:
+    """로컬 테스트 서버(127.0.0.1과 그 포트) 하나만 공인 사이트처럼 취급한다.
 
-    "공인 사이트가 내부 주소로 리다이렉트하는" 상황을 로컬 서버로 만들 때 쓴다.
+    다른 주소·포트는 실제 정책으로 검사한다. "공인 사이트가 내부 주소로 리다이렉트하는" 상황을
+    로컬 서버로 만들 때 쓴다.
     """
     real = fetch.is_public_address
     test_ip = IPv4Address("127.0.0.1")
     monkeypatch.setattr(fetch, "is_public_address", lambda ip: ip == test_ip or real(ip))
+    monkeypatch.setattr(fetch, "ALLOWED_PORTS", fetch.ALLOWED_PORTS | {site.port})
 
 
 @pytest.fixture(scope="session")

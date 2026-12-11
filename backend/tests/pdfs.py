@@ -50,6 +50,34 @@ def image_only_pdf() -> bytes:
     return document.tobytes(garbage=4, deflate=True)
 
 
+def flate_bomb_pdf(chars: int = 16_000_000) -> bytes:
+    """압축하면 수십 KB지만 페이지 한 장에 chars글자를 그리는 PDF(압축 폭탄).
+
+    가로 배율을 0(`0 Tz`)으로 두어 모든 글자가 페이지 안 한 점에 그려진다(잘려 나가지 않는다).
+    """
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text((72, 72), "x", fontname="helv")
+    content = b"BT /helv 11 Tf 0 Tz 72 720 Td (" + b"A" * chars + b") Tj ET"
+    document.update_stream(page.get_contents()[0], content)
+    return document.tobytes(garbage=4, deflate=True)
+
+
+def xobject_bomb_pdf(repeat: int = 5_000) -> bytes:
+    """글자 2천 개짜리 Form XObject 하나를 페이지에서 repeat번 그리는 PDF.
+
+    스트림은 모두 작지만 그린 글자 수는 곱으로 늘어난다.
+    """
+    source = pymupdf.open()
+    source.new_page().insert_textbox(pymupdf.Rect(10, 10, 600, 830), "word " * 400, fontsize=6)
+    document = pymupdf.open()
+    page = document.new_page()
+    page.show_pdf_page(page.rect, source, 0)  # 콘텐츠: " q /fzFrm0 Do Q "
+    xref = page.get_contents()[0]
+    document.update_stream(xref, document.xref_stream(xref) * repeat)
+    return document.tobytes(garbage=4, deflate=True)
+
+
 def corrupted_pdf() -> bytes:
     """PDF 시그니처로 시작하지만 본문이 깨진 파일(업로드 검증은 통과한다)."""
     return b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n" + bytes(range(256)) * 4

@@ -8,8 +8,8 @@
   처리로 보고 다시 잡을 수 있다.
 - 추출은 트랜잭션 밖에서 하고, 결과는 문서 행을 잠근 한 트랜잭션에서 기존 세그먼트·본문을 지우고
   새로 넣은 뒤 상태를 바꾼다. 그 사이 다른 처리가 같은 문서를 다시 잡았거나(processing_started_at이
-  다르다) 문서가 지워졌으면 결과를 버린다. 세그먼트·본문은 마지막으로 성공한 처리의 결과이며, 처리가
-  실패하면 함께 지운다(FAILED 문서에는 세그먼트가 없다).
+  다르다) 문서가 지워졌으면 결과를 버린다. 세그먼트·본문은 마지막으로 성공한 처리의 결과이며,
+  재처리가 실패해도 지우지 않는다(웹 페이지가 사라져도 이미 추출한 본문을 잃지 않게).
 - 원본 파일은 FAILED여도 지우지 않는다(PRD 2.2).
 """
 
@@ -32,6 +32,8 @@ from app.storage import Storage, StorageObjectNotFound
 logger = logging.getLogger(__name__)
 
 INTERNAL_ERROR_MESSAGE = "문서를 처리하는 중 서버 오류가 났다. 잠시 뒤 다시 처리해 달라"
+# 처리가 끝나지 않은 상태. 사용자별 미완료 문서 수 상한(PROCESSING_MAX_PENDING_PER_USER)에 센다.
+PENDING_STATUSES = ("UPLOADED", "PROCESSING")
 
 
 @dataclass(frozen=True)
@@ -81,6 +83,41 @@ def claim_document(
     if started_at is None:
         return None
     return Claim(document_id=document_id, started_at=started_at)
+
+
+def count_pending(session: Session, user_id: uuid.UUID, *, exclude: uuid.UUID | None = None) -> int:
+    """사용자의 미완료(UPLOADED·PROCESSING) 문서 수. exclude 문서는 세지 않는다."""
+    statement = (
+        select(func.count())
+        .select_from(Document)
+        .where(Document.user_id == user_id, Document.status.in_(PENDING_STATUSES))
+    )
+    if exclude is not None:
+        statement = statement.where(Document.id != exclude)
+    return session.scalar(statement) or 0
+
+
+def _start(session: Session, claim: Claim) -> Claim | None:
+    """처리를 실제로 시작하는 시각으로 processing_started_at을 다시 적는다.
+
+    재처리는 요청에서 잡은 뒤 차례(PROCESSING_CONCURRENCY)를 기다리므로, 멈춘 처리를 가르는
+    기준이 기다린 시간이 아니라 처리한 시간이 되게 한다. 그 사이 다른 처리가 잡았거나 문서가
+    지워졌으면 None.
+    """
+    started_at = session.scalar(
+        update(Document)
+        .where(
+            Document.id == claim.document_id,
+            Document.status == "PROCESSING",
+            Document.processing_started_at == claim.started_at,
+        )
+        .values(processing_started_at=func.clock_timestamp())
+        .returning(Document.processing_started_at)
+    )
+    session.commit()
+    if started_at is None:
+        return None
+    return Claim(document_id=claim.document_id, started_at=started_at)
 
 
 def _extract(source: Row, storage: Storage, settings: Settings) -> ExtractedDocument:
@@ -142,7 +179,7 @@ def _save_result(session: Session, claim: Claim, extracted: ExtractedDocument) -
     # 사용자가 정한 제목·작성자는 덮어쓰지 않는다.
     if extracted.title and document.title_is_default:
         document.title = extracted.title
-    if extracted.author and document.author is None:
+    if extracted.author and document.author_is_default:
         document.author = extracted.author
     if extracted.published_date is not None:
         document.published_date = extracted.published_date
@@ -155,7 +192,6 @@ def _save_failure(session: Session, claim: Claim, code: str, message: str) -> No
     if document is None:
         session.rollback()
         return
-    _replace_content(session, document.id)
     document.status = "FAILED"
     document.failure_code = code
     document.failure_message = message
@@ -166,6 +202,10 @@ def run_claimed(engine: Engine, storage: Storage, settings: Settings, claim: Cla
     """잡아 둔 문서를 추출해 READY 또는 FAILED로 끝낸다. 예외를 밖으로 던지지 않는다."""
     with Session(engine) as session:
         try:
+            started = _start(session, claim)
+            if started is None:
+                return
+            claim = started
             source = session.execute(
                 select(Document.document_type, Document.file_path, Document.source_url).where(
                     Document.id == claim.document_id

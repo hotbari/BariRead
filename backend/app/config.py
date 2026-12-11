@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     fetch_allow_private_hosts: bool = False
     # PROCESSING이 된 지 이 시간(초)이 지나면 멈춘 처리(서버 재시작 등)로 보고 재처리를 허용한다.
     processing_stale_seconds: int = Field(default=900, gt=0)
+    # 한 프로세스에서 동시에 처리(본문 추출)하는 문서 수. 나머지는 차례를 기다린다.
+    processing_concurrency: int = Field(default=4, gt=0)
+    # 사용자 한 명이 동시에 가질 수 있는 미완료(UPLOADED·PROCESSING) 문서 수.
+    # 넘으면 등록·재처리가 429다.
+    processing_max_pending_per_user: int = Field(default=10, gt=0)
 
     @field_validator("database_url")
     @classmethod

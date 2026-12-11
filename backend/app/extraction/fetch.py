@@ -3,12 +3,14 @@
 - http·https만 가져온다. 주소에 계정 정보(user:password@)가 있으면 거부한다.
 - 호스트 이름 단계: `localhost`·`*.localhost`와 점이 없는 이름(사내 이름, 10진·16진 IP 표기 등)을
   거부하고, IP 리터럴은 바로 주소 검사를 한다.
-- 연결 단계: 호스트를 DNS로 해석한 모든 IP가 공인 주소일 때만 연결하며, 검사한 그 IP로 직접 연결한다
-  (검사 뒤 다시 해석하지 않으므로 DNS 리바인딩으로 바꿔치기할 수 없다). TLS 인증서 검증과 SNI는 원래
-  호스트 이름으로 한다. 리다이렉트는 직접 따라가며 홉마다 새 연결이 같은 검사를 거친다.
-- 연결·읽기 타임아웃, 응답 하나의 전체 시간 상한, 응답 크기 상한(스트리밍하며 넘으면 중단),
-  허용 Content-Type, 압축하지 않은 응답만 처리한다.
-- 가져오기 전에 그 출처(스킴·호스트·포트)의 robots.txt를 확인한다(RFC 9309). 4xx면 제한이
+- 연결 단계: 호스트를 DNS로 해석한 모든 IP가 공인 주소이고 포트가 80·443일 때만 연결하며, 검사한
+  그 IP로 직접 연결한다(검사 뒤 다시 해석하지 않으므로 DNS 리바인딩으로 바꿔치기할 수 없다). TLS
+  인증서 검증과 SNI는 원래 호스트 이름으로 한다. 내부 주소로 해석되는 이름은 DNS 실패와 같은
+  사유(FETCH_FAILED)로 남긴다. 리다이렉트는 직접 따라가며 홉마다 새 연결이 같은 검사를 거친다.
+- 가져오기 한 번(robots.txt·리다이렉트 포함) 전체의 시간 상한(연결·읽기·쓰기 대기가 모두 그 안에
+  든다), 응답 크기 상한(스트리밍하며 넘으면 중단), 허용 Content-Type, 압축하지 않은 응답만 처리한다.
+- 가져오기 전에 그 출처(스킴·호스트·포트)의 robots.txt를 확인한다(RFC 9309, 판정은
+  app/extraction/robots.py: 가장 긴 규칙 우선, `*`·`$` 패턴). 4xx면 제한이
   없는 것으로, 5xx 등으로 확인할 수 없으면 모두 금지된 것으로 본다. 연결 자체가 안 되면
   (차단·DNS 실패·타임아웃) 그 사유로 실패한다.
 
@@ -16,6 +18,7 @@ allow_private_hosts=True(FETCH_ALLOW_PRIVATE_HOSTS)는 로컬 테스트 서버�
 검사를 끈다.
 """
 
+import logging
 import socket
 import time
 from collections.abc import Iterator
@@ -23,12 +26,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv6Address, IPv6Network, ip_address
 from typing import Any
-from urllib.robotparser import RobotFileParser
 
 import httpcore
 import httpx
 
 from app.extraction import ExtractionError, FailureCode
+from app.extraction.robots import RobotsRules
 
 # robots.txt에서 이 서비스를 가리키는 이름. `User-agent: BariRead`로 막을 수 있다.
 ROBOTS_USER_AGENT = "BariRead"
@@ -38,8 +41,14 @@ MAX_REDIRECTS = 5
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 # RFC 9309: robots.txt는 적어도 500KiB까지 읽고 나머지는 무시해도 된다.
 ROBOTS_MAX_BYTES = 512 * 1024
+# 내부 주소를 검사한 뒤 연결을 허용하는 포트(외부 포트 스캔 방지)
+ALLOWED_PORTS = frozenset({80, 443})
+# DNS 실패와 내부 주소로 해석된 이름에 같은 문장을 쓴다(내부 DNS에 이름이 있는지 드러내지 않게).
+HOST_UNREACHABLE_MESSAGE = "호스트를 찾을 수 없거나 가져올 수 없는 주소다"
 # IPv4를 IPv6 안에 담는 NAT64 잘 알려진 접두사(RFC 6052)
 NAT64_PREFIX = IPv6Network("64:ff9b::/96")
+
+logger = logging.getLogger(__name__)
 
 
 class FetchError(ExtractionError):
@@ -83,8 +92,10 @@ def is_public_address(ip: IPv4Address | IPv6Address) -> bool:
     return ip.is_global and not ip.is_multicast and not ip.is_reserved
 
 
-def _blocked(detail: str) -> FetchError:
-    return FetchError("URL_BLOCKED", f"내부망 주소는 가져올 수 없다({detail})")
+def _blocked(host: str) -> FetchError:
+    # 사용자에게 보이는 문장에는 호스트·주소를 넣지 않는다. 운영자는 로그로 본다.
+    logger.info("내부 주소 차단: %s", host)
+    return FetchError("URL_BLOCKED", "내부망 주소는 가져올 수 없다")
 
 
 def check_host_name(host: str) -> None:
@@ -105,12 +116,51 @@ def check_host_name(host: str) -> None:
         raise _blocked(name)
 
 
-class _GuardedBackend(httpcore.NetworkBackend):
-    """TCP 연결 직전에 호스트를 해석하고, 검사를 통과한 IP로만 연결한다."""
+class _DeadlineStream(httpcore.NetworkStream):
+    """읽기·쓰기 대기를 가져오기 전체의 마감 시각 안으로 줄이는 스트림.
 
-    def __init__(self, allow_private_hosts: bool) -> None:
+    상태줄·헤더·본문을 조금씩 흘려 보내는 응답도 마감에 걸린다.
+    """
+
+    def __init__(self, stream: httpcore.NetworkStream, deadline: float) -> None:
+        self._stream = stream
+        self._deadline = deadline
+
+    def _timeout(self, timeout: float | None) -> float:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise httpcore.ReadTimeout("가져오기 시간 상한을 넘었다")
+        return remaining if timeout is None else min(timeout, remaining)
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._stream.read(max_bytes, self._timeout(timeout))
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._stream.write(buffer, self._timeout(timeout))
+
+    def close(self) -> None:
+        self._stream.close()
+
+    def start_tls(
+        self, ssl_context: Any, server_hostname: str | None = None, timeout: float | None = None
+    ) -> httpcore.NetworkStream:
+        stream = self._stream.start_tls(ssl_context, server_hostname, self._timeout(timeout))
+        return _DeadlineStream(stream, self._deadline)
+
+    def get_extra_info(self, info: str) -> Any:
+        return self._stream.get_extra_info(info)
+
+
+class _GuardedBackend(httpcore.NetworkBackend):
+    """TCP 연결 직전에 호스트를 해석하고, 검사를 통과한 IP로만 연결한다.
+
+    만든 연결은 모두 deadline(time.monotonic 기준)까지만 읽고 쓴다.
+    """
+
+    def __init__(self, allow_private_hosts: bool, deadline: float) -> None:
         self._backend = httpcore.SyncBackend()
         self._allow_private_hosts = allow_private_hosts
+        self._deadline = deadline
 
     def connect_tcp(
         self,
@@ -123,24 +173,32 @@ class _GuardedBackend(httpcore.NetworkBackend):
         try:
             addresses = resolve_host(host.strip("[]"), port)
         except OSError as exc:
-            raise FetchError("FETCH_FAILED", f"호스트를 찾을 수 없다({host})") from exc
+            raise FetchError("FETCH_FAILED", HOST_UNREACHABLE_MESSAGE) from exc
         if not addresses:
-            raise FetchError("FETCH_FAILED", f"호스트를 찾을 수 없다({host})")
+            raise FetchError("FETCH_FAILED", HOST_UNREACHABLE_MESSAGE)
         if not self._allow_private_hosts:
             # 해석된 주소 중 하나라도 내부 주소면 거부한다(공인 주소와 섞어 우회하지 못하게).
+            # DNS 실패와 같은 사유로 남겨 내부 DNS의 이름을 알아내는 데 쓰이지 않게 한다.
             for address in addresses:
                 if not is_public_address(ip_address(address.split("%", 1)[0])):
-                    raise _blocked(f"{host} → {address}")
+                    logger.warning("내부 주소로 해석되는 호스트 차단: %s → %s", host, address)
+                    raise FetchError("FETCH_FAILED", HOST_UNREACHABLE_MESSAGE)
+            if port not in ALLOWED_PORTS:
+                raise FetchError("URL_BLOCKED", "80·443 포트의 주소만 가져올 수 있다")
         error: httpcore.ConnectError | httpcore.ConnectTimeout | None = None
         for address in addresses:
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                raise httpcore.ConnectTimeout("가져오기 시간 상한을 넘었다")
             try:
-                return self._backend.connect_tcp(
+                stream = self._backend.connect_tcp(
                     address,
                     port,
-                    timeout=timeout,
+                    timeout=remaining if timeout is None else min(timeout, remaining),
                     local_address=local_address,
                     socket_options=socket_options,
                 )
+                return _DeadlineStream(stream, self._deadline)
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
                 error = exc
         assert error is not None
@@ -169,11 +227,15 @@ class SafeFetcher:
         self.allow_private_hosts = allow_private_hosts
 
     def fetch_html(self, url: str) -> FetchedPage:
-        """robots.txt를 확인하고 HTML 페이지를 가져온다. 실패하면 FetchError."""
-        robots: dict[tuple[str, str, int | None], RobotFileParser | None] = {}
+        """robots.txt를 확인하고 HTML 페이지를 가져온다. 실패하면 FetchError.
+
+        robots.txt와 리다이렉트를 포함한 전체가 timeout초 안에 끝나야 한다.
+        """
+        robots: dict[tuple[str, str, int | None], RobotsRules | None] = {}
+        deadline = time.monotonic() + self.timeout
         with httpcore.ConnectionPool(
             ssl_context=httpx.create_ssl_context(),
-            network_backend=_GuardedBackend(self.allow_private_hosts),
+            network_backend=_GuardedBackend(self.allow_private_hosts, deadline),
             retries=0,
         ) as pool:
             return self._get(
@@ -214,7 +276,6 @@ class SafeFetcher:
             url = self._check_url(current)
             if robots is not None:
                 self._check_robots(pool, url, robots)
-            deadline = time.monotonic() + self.timeout
             with self._open(pool, url) as response:
                 if response.status in REDIRECT_STATUSES:
                     location = _header(response, b"location")
@@ -238,7 +299,7 @@ class SafeFetcher:
                         status=response.status,
                     )
                 charset = self._check_headers(response, content_types, max_bytes, truncate)
-                body = self._read_body(response, max_bytes, deadline, truncate)
+                body = self._read_body(response, max_bytes, truncate)
                 return FetchedPage(url=str(url), body=body, charset=charset)
         raise FetchError("TOO_MANY_REDIRECTS", f"리다이렉트가 {MAX_REDIRECTS}번을 넘었다")
 
@@ -293,9 +354,7 @@ class SafeFetcher:
         return None
 
     @staticmethod
-    def _read_body(
-        response: httpcore.Response, max_bytes: int, deadline: float, truncate: bool
-    ) -> bytes:
+    def _read_body(response: httpcore.Response, max_bytes: int, truncate: bool) -> bytes:
         body = bytearray()
         for chunk in response.iter_stream():
             body += chunk
@@ -305,15 +364,13 @@ class SafeFetcher:
                 raise FetchError(
                     "RESPONSE_TOO_LARGE", f"웹 페이지가 너무 크다(최대 {max_bytes}바이트)"
                 )
-            if time.monotonic() > deadline:
-                raise FetchError("FETCH_TIMEOUT", "웹 페이지 응답 시간이 초과되었다")
         return bytes(body)
 
     def _check_robots(
         self,
         pool: httpcore.ConnectionPool,
         url: httpx.URL,
-        cache: dict[tuple[str, str, int | None], RobotFileParser | None],
+        cache: dict[tuple[str, str, int | None], RobotsRules | None],
     ) -> None:
         origin = (url.scheme, url.host, url.port)
         if origin not in cache:
@@ -339,11 +396,9 @@ class SafeFetcher:
                         "사이트의 robots.txt를 확인할 수 없어 가져오지 않았다",
                     ) from exc
             else:
-                parser = RobotFileParser()
-                parser.parse(page.body.decode("utf-8", errors="replace").splitlines())
-                cache[origin] = parser
-        parser = cache[origin]
-        if parser is not None and not parser.can_fetch(ROBOTS_USER_AGENT, str(url)):
+                cache[origin] = RobotsRules.parse(page.body.decode("utf-8", errors="replace"))
+        rules = cache[origin]
+        if rules is not None and not rules.allows(ROBOTS_USER_AGENT, url.raw_path.decode("ascii")):
             raise FetchError(
                 "ROBOTS_DISALLOWED", "사이트의 robots.txt가 이 서비스의 수집을 허용하지 않는다"
             )

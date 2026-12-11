@@ -7,6 +7,7 @@
 - published_date: 웹 아티클 발행일
 - title_is_default: 제목이 사용자가 정한 값이 아닌가(추출한 메타데이터로 바꿔도 되는가).
   기존 행은 사용자가 정한 제목으로 본다(false).
+- author_is_default: 작성자가 사용자가 정한(또는 지운) 값이 아닌가. 기존 행은 false.
 
 RLS 정책은 바뀌지 않는다.
 
@@ -41,9 +42,16 @@ def upgrade() -> None:
             "title_is_default", sa.Boolean(), server_default=sa.text("false"), nullable=False
         ),
     )
+    op.add_column(
+        "documents",
+        sa.Column(
+            "author_is_default", sa.Boolean(), server_default=sa.text("false"), nullable=False
+        ),
+    )
 
 
 def downgrade() -> None:
+    op.drop_column("documents", "author_is_default")
     op.drop_column("documents", "title_is_default")
     op.drop_column("documents", "published_date")
     op.drop_column("documents", "processing_started_at")

@@ -15,6 +15,7 @@ FailureCode = Literal[
     "PDF_ENCRYPTED",  # 암호가 걸린 PDF
     "PDF_INVALID",  # 열 수 없거나 페이지가 없는(손상된) PDF
     "PDF_NO_TEXT",  # 텍스트 층이 없는 PDF(스캔본 등. OCR은 하지 않는다)
+    "PDF_TOO_LARGE",  # 추출 한도(시간·메모리·페이지 콘텐츠 크기·글자 수)를 넘는 PDF
     "FILE_MISSING",  # 저장소에 원본 파일이 없다
     "URL_BLOCKED",  # 사설·루프백·링크로컬 등 내부 주소(리다이렉트 포함)
     "ROBOTS_DISALLOWED",  # robots.txt가 허용하지 않거나 확인할 수 없다
