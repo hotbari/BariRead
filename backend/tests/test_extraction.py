@@ -76,8 +76,17 @@ def test_extract_pdf_failures_have_reason(data: bytes, code: str) -> None:
 
 @pytest.mark.parametrize(
     "data",
-    [pdfs.flate_bomb_pdf(), pdfs.xobject_bomb_pdf()],
-    ids=["flate-bomb", "xobject-repeat-bomb"],
+    [
+        pdfs.flate_bomb_pdf(),
+        pdfs.xobject_bomb_pdf(),
+        # 측정을 피하려는 변형: 이름 이스케이프(`#30`은 `0`), 이름과 Do 사이 주석, 줄바꿈,
+        # 토크나이저를 문자열 안으로 착각시키려는 인라인 이미지 데이터의 `(`
+        pdfs.xobject_bomb_pdf(invoke=b" q /fzFrm#30 Do Q "),
+        pdfs.xobject_bomb_pdf(invoke=b" q /fzFrm0 %c\nDo Q "),
+        pdfs.xobject_bomb_pdf(invoke=b"\n/fzFrm0\nDo\n"),
+        pdfs.xobject_bomb_pdf(prefix=b"BI /W 1 /H 1 /CS /G /BPC 8 ID (( EI "),
+    ],
+    ids=["flate", "xobject", "name-escape", "comment", "newlines", "inline-image"],
 )
 def test_pdf_bombs_are_rejected_before_text_extraction(data: bytes) -> None:
     assert len(data) < 64 * 1024
@@ -87,7 +96,7 @@ def test_pdf_bombs_are_rejected_before_text_extraction(data: bytes) -> None:
     assert info.value.code == "PDF_TOO_LARGE"
     # 텍스트를 뽑기 전에 콘텐츠 크기로 거르므로 금방 끝난다. 거르지 않고 뽑으면 압축 폭탄은
     # 2백만 자에 7초·1.5GB(macOS 실측), XObject 폭탄은 7초·1GB가 든다.
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started < 3
 
 
 def test_small_repeated_xobject_is_allowed() -> None:

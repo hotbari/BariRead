@@ -1,5 +1,7 @@
 """robots.txt 판정이 RFC 9309를 따르는지 검증한다(가장 긴 규칙 우선, `*`·`$`, 그룹 고르기)."""
 
+import time
+
 import pytest
 
 from app.extraction.robots import RobotsRules
@@ -43,6 +45,14 @@ def allows(robots: str, path: str, agent: str = AGENT) -> bool:
         ("User-agent: *\nDisallow: /~joe/", "/%7Ejoe/index.html", False),
         # 키 대소문자, 주석, 앞뒤 공백
         ("USER-AGENT: *  # 모두\n  DISALLOW: /x # 주석\n", "/x/1", False),
+        # `*` 여러 개, 연속 `*`, 끝 고정과 함께
+        ("User-agent: *\nDisallow: /a*b*c$", "/axxbyyc", False),
+        ("User-agent: *\nDisallow: /a*b*c$", "/axxbyycz", True),
+        ("User-agent: *\nDisallow: /a*b*c$", "/axxcyyb", True),
+        ("User-agent: *\nDisallow: /**x", "/yx", False),
+        ("User-agent: *\nDisallow: /*$", "/anything", False),
+        ("User-agent: *\nDisallow: /ab*ab$", "/ab", True),
+        ("User-agent: *\nDisallow: /ab*ab$", "/abab", False),
     ],
 )
 def test_rule_matching(robots: str, path: str, expected: bool) -> None:
@@ -79,3 +89,13 @@ def test_consecutive_user_agent_lines_share_rules() -> None:
 
 def test_rules_before_any_user_agent_are_ignored() -> None:
     assert allows("Disallow: /\nSitemap: https://example.com/s.xml\n", "/a") is True
+
+
+@pytest.mark.parametrize(("stars", "length"), [(10, 200), (50, 2000), (200, 2000)])
+def test_many_wildcards_do_not_backtrack(stars: int, length: int) -> None:
+    # 되돌이 정규식이면 지수적으로 느려지는 패턴(`a*a*…b` 대 `aaaa…`). 선형 매칭이라 바로 끝난다.
+    robots = "User-agent: *\nDisallow: /" + "a*" * stars + "b\n"
+    started = time.monotonic()
+    assert allows(robots, "/" + "a" * length) is True
+    assert allows(robots, "/" + "a" * length + "b") is False
+    assert time.monotonic() - started < 0.5

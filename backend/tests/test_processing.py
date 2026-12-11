@@ -530,6 +530,35 @@ def test_pending_documents_per_user_are_capped(
     assert register_url(api, user_headers(uuid.uuid4()), "https://example.com/x").status_code == 201
 
 
+def test_pending_cap_check_is_serialized_per_user(
+    make_api: Callable[..., Api], alice: uuid.UUID
+) -> None:
+    # 세기와 넣기 사이에 같은 사용자의 다른 요청이 끼어들지 못한다(users 행 잠금).
+    api = make_api(processing_max_pending_per_user=1)
+    headers = user_headers(alice)
+    assert api.client.get(DOCUMENTS, headers=headers).status_code == 200  # users 행 생성
+    result: dict[str, int] = {}
+    with psycopg.connect(api.dsn) as other:
+        other.execute("SELECT 1 FROM users WHERE id = %s FOR UPDATE", (alice,))
+
+        def register() -> None:
+            result["status"] = register_url(api, headers, "https://example.com/late").status_code
+
+        thread = threading.Thread(target=register)
+        thread.start()
+        time.sleep(0.3)
+        assert thread.is_alive(), "잠금을 기다리지 않고 세었다"
+        # 잠금을 쥔 쪽(동시 요청 역할)이 먼저 미완료 문서를 넣고 커밋한다.
+        other.execute(
+            "INSERT INTO documents (user_id, title, document_type, status) "
+            "VALUES (%s, 'first', 'WEB', 'UPLOADED')",
+            (alice,),
+        )
+        other.commit()
+    thread.join(timeout=10)
+    assert result["status"] == 429
+
+
 def test_author_changed_by_user_is_not_overwritten(api: Api, alice: uuid.UUID) -> None:
     headers = user_headers(alice)
     doc_id = upload(api, headers, data=pdfs.text_pdf()).json()["id"]

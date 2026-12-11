@@ -8,6 +8,8 @@
   allow와 disallow가 함께 맞으면 allow다. 맞는 규칙이 없으면 허용이다.
 - 패턴: `*`는 임의의 문자열, 끝의 `$`는 경로의 끝이다. 퍼센트 인코딩은 양쪽을 같은 형태로 맞춘 뒤
   비교한다(`%7E`와 `~`는 같다). 빈 `disallow:`·`allow:`는 규칙이 아니다.
+- 매칭은 정규식을 쓰지 않는다. `*`로 나눈 조각을 왼쪽부터 str.find로 차례로 찾는 선형 매칭이라
+  robots.txt를 쓴 사람이 `a*a*a*…` 같은 패턴으로 되돌이(backtracking)를 폭주시킬 수 없다.
 """
 
 import re
@@ -22,8 +24,33 @@ _SAFE = "/?=&;:@!,'()+~*$-._"
 @dataclass
 class _Rule:
     allow: bool
-    pattern: str
-    regex: re.Pattern[str]
+    pattern: str  # 정규화한 원래 패턴. 길이로 가장 구체적인 규칙을 고른다.
+    parts: list[str]  # `*`로 나눈 조각
+    anchored: bool  # 끝에 `$`가 있었는가
+
+    @classmethod
+    def build(cls, allow: bool, pattern: str) -> "_Rule":
+        anchored = pattern.endswith("$")
+        body = pattern[:-1] if anchored else pattern
+        return cls(allow, pattern, body.split("*"), anchored)
+
+    def matches(self, target: str) -> bool:
+        first, *rest = self.parts
+        if not target.startswith(first):
+            return False
+        position = len(first)
+        if not rest:
+            return not self.anchored or position == len(target)
+        *middle, last = rest
+        # 가운데 조각은 가장 왼쪽에서 찾는 것이 늘 최선이다(뒤 조각이 쓸 자리를 가장 많이 남긴다).
+        for part in middle:
+            found = target.find(part, position)
+            if found < 0:
+                return False
+            position = found + len(part)
+        if self.anchored:
+            return len(target) - len(last) >= position and target.endswith(last)
+        return target.find(last, position) >= 0
 
 
 @dataclass
@@ -34,13 +61,6 @@ class _Group:
 
 def _normalize(path: str) -> str:
     return quote(unquote(path), safe=_SAFE)
-
-
-def _compile(pattern: str) -> re.Pattern[str]:
-    anchored = pattern.endswith("$")
-    body = pattern[:-1] if anchored else pattern
-    regex = ".*".join(re.escape(part) for part in body.split("*"))
-    return re.compile(regex + ("$" if anchored else ""), re.DOTALL)
 
 
 class RobotsRules:
@@ -65,7 +85,7 @@ class RobotsRules:
                 current.agents.append(value)
             elif key in ("allow", "disallow") and current is not None and value:
                 pattern = _normalize(value)
-                current.rules.append(_Rule(key == "allow", pattern, _compile(pattern)))
+                current.rules.append(_Rule.build(key == "allow", pattern))
         return cls(groups)
 
     def _rules_for(self, product_token: str) -> list[_Rule]:
@@ -86,7 +106,7 @@ class RobotsRules:
         target = _normalize(path or "/")
         best: _Rule | None = None
         for rule in self._rules_for(product_token):
-            if not rule.regex.match(target):
+            if not rule.matches(target):
                 continue
             if (
                 best is None

@@ -173,7 +173,8 @@ def _schedule_processing(
 def _ensure_pending_capacity(
     session: Session, user_id: uuid.UUID, settings: Settings, exclude: uuid.UUID | None = None
 ) -> None:
-    # 한 사용자가 처리 대기열을 독차지해 다른 사용자의 처리가 밀리지 않게 한다.
+    # 한 사용자가 처리 대기열을 독차지해 다른 사용자의 처리가 밀리지 않게 한다. count_pending이
+    # 잡은 잠금은 이 요청이 문서를 넣거나 잡고 커밋할 때 풀린다.
     pending = processing.count_pending(session, user_id, exclude=exclude)
     if pending >= settings.processing_max_pending_per_user:
         raise HTTPException(

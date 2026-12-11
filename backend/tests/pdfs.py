@@ -63,18 +63,20 @@ def flate_bomb_pdf(chars: int = 16_000_000) -> bytes:
     return document.tobytes(garbage=4, deflate=True)
 
 
-def xobject_bomb_pdf(repeat: int = 5_000) -> bytes:
+def xobject_bomb_pdf(
+    repeat: int = 5_000, invoke: bytes = b" q /fzFrm0 Do Q ", prefix: bytes = b""
+) -> bytes:
     """글자 2천 개짜리 Form XObject 하나를 페이지에서 repeat번 그리는 PDF.
 
-    스트림은 모두 작지만 그린 글자 수는 곱으로 늘어난다.
+    스트림은 모두 작지만 그린 글자 수는 곱으로 늘어난다. invoke는 한 번 그리는 콘텐츠(같은 이름을
+    `#xx`로 적거나 주석을 끼우는 등 측정을 피하려는 변형), prefix는 그 앞에 한 번 넣는 콘텐츠다.
     """
     source = pymupdf.open()
     source.new_page().insert_textbox(pymupdf.Rect(10, 10, 600, 830), "word " * 400, fontsize=6)
     document = pymupdf.open()
     page = document.new_page()
     page.show_pdf_page(page.rect, source, 0)  # 콘텐츠: " q /fzFrm0 Do Q "
-    xref = page.get_contents()[0]
-    document.update_stream(xref, document.xref_stream(xref) * repeat)
+    document.update_stream(page.get_contents()[0], prefix + invoke * repeat)
     return document.tobytes(garbage=4, deflate=True)
 
 

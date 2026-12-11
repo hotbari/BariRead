@@ -21,6 +21,7 @@ import base64
 import multiprocessing
 import re
 import zlib
+from collections.abc import Iterator
 from dataclasses import dataclass
 from multiprocessing.connection import Connection
 
@@ -38,8 +39,25 @@ from app.extraction import (
 TEXT_FLAGS = pymupdf.TEXT_DEHYPHENATE | pymupdf.TEXT_MEDIABOX_CLIP
 TEXT_BLOCK = 0
 TOO_LARGE_MESSAGE = "PDF가 너무 크거나 복잡해 본문을 추출하지 않았다"
-# 콘텐츠에서 Form XObject를 그리는 연산자(`/이름 Do`)
-_DO = re.compile(rb"/([^\s/\[\]()<>{}%]+)\s+Do\b")
+# 콘텐츠 스트림 토큰(PDF 32000-1 7.2). 리터럴 문자열은 `(`만 잡고 _skip_string이 건너뛴다.
+# PDF 공백 문자(실제 바이트. 정규식 문자 클래스에도 그대로 넣는다)
+_WS = b"\x00\t\n\x0c\r "
+_REGULAR = rb"[^" + _WS + rb"()<>\[\]{}/%]"
+_TOKEN = re.compile(
+    rb"[" + _WS + rb"]+"  # 공백
+    rb"|%[^\r\n]*"  # 주석
+    rb"|<<|>>|[\[\]{}]"  # 사전·배열
+    rb"|<[^>]*>"  # 16진 문자열
+    rb"|\("  # 리터럴 문자열 시작
+    rb"|/" + _REGULAR + rb"*"  # 이름
+    rb"|" + _REGULAR + rb"+"  # 숫자·연산자
+    rb"|.",  # 짝 없는 `)`·`>` 등
+    re.DOTALL,
+)
+_STRING_PART = re.compile(rb"\\.|[()]", re.DOTALL)
+# 인라인 이미지(BI … ID 데이터 EI)의 데이터 끝
+_INLINE_IMAGE_END = re.compile(rb"[" + _WS + rb"]EI(?=[" + _WS + rb"()<>\[\]{}/%]|$)")
+_NAME_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")
 _FILTER_NAME = re.compile(r"/(\w+)")
 # 크기를 직접 재지 못하는 필터(LZW, RunLength 등)는 풀어서 재되, 압축된 크기가 예산의 이 비율보다
 # 큰 스트림은 풀지 않고 거부한다(RunLength는 최대 128배까지 늘어난다).
@@ -144,20 +162,69 @@ def _decoded(document: pymupdf.Document, xref: int, budget: int) -> bytes:
     return data
 
 
+def _decode_name(raw: bytes) -> str:
+    """PDF 이름의 `#xx` 이스케이프를 푼다(`Fm#30`과 `Fm0`은 같은 이름이다)."""
+    return _NAME_ESCAPE.sub(lambda m: bytes([int(m.group(1), 16)]), raw).decode("latin-1")
+
+
+def _skip_string(content: bytes, position: int) -> int:
+    """리터럴 문자열(중첩 괄호, 역슬래시 이스케이프)을 건너뛴 위치."""
+    depth = 1
+    for match in _STRING_PART.finditer(content, position):
+        if match.group() == b"(":
+            depth += 1
+        elif match.group() == b")":
+            depth -= 1
+            if depth == 0:
+                return match.end()
+    return len(content)
+
+
+def _invoked_names(content: bytes) -> Iterator[str]:
+    """콘텐츠 스트림에서 `Do`로 그리는 XObject 이름을 그린 순서대로 낸다.
+
+    주석과 공백은 이름과 `Do` 사이에 있어도 건너뛰고, 문자열·인라인 이미지 데이터 안의 바이트는
+    연산자로 보지 않는다(MuPDF가 해석하는 것과 같게 세야 측정을 피해 갈 수 없다).
+    """
+    position, operand = 0, None
+    while position < len(content):
+        match = _TOKEN.match(content, position)
+        assert match is not None  # 마지막 대안 `.`이 어떤 바이트든 맞는다.
+        token = match.group()
+        position = match.end()
+        if token[0] in _WS or token[0] == ord("%"):
+            continue
+        if token == b"(":
+            position = _skip_string(content, position)
+            operand = None
+        elif token[0] == ord("/"):
+            operand = _decode_name(token[1:])
+        elif token == b"Do":
+            if operand is not None:
+                yield operand
+            operand = None
+        elif token == b"ID":
+            end = _INLINE_IMAGE_END.search(content, position + 1)
+            position = len(content) if end is None else end.end()
+            operand = None
+        else:
+            operand = None
+
+
 def _page_content_bytes(document: pymupdf.Document, page: pymupdf.Page, budget: int) -> int:
     """페이지 콘텐츠와 그 페이지가 그리는 Form XObject(그린 횟수만큼, 중첩 포함)의 크기 합."""
     names: dict[int, dict[str, int]] = {}
     for xref, name, invoker, _bbox in page.get_xobjects():
-        names.setdefault(invoker, {})[name] = xref
+        names.setdefault(invoker, {})[_decode_name(name.encode("latin-1"))] = xref
     content = b"".join(_decoded(document, xref, budget) for xref in page.get_contents())
     sizes: dict[int, int] = {}
 
     def size_of(content: bytes, scope: dict[str, int]) -> int:
         total = len(content)
-        for match in _DO.finditer(content):
+        for name in _invoked_names(content):
             if total > budget:
                 break
-            xref = scope.get(match.group(1).decode("latin-1"))
+            xref = scope.get(name)
             if xref is None:
                 continue
             if xref not in sizes:

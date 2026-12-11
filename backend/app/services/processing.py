@@ -26,7 +26,7 @@ from app.extraction import ExtractedDocument, ExtractionError, segment_paragraph
 from app.extraction.fetch import SafeFetcher
 from app.extraction.pdf import extract_pdf
 from app.extraction.web import extract_web
-from app.models import Document, DocumentContent, DocumentSegment
+from app.models import Document, DocumentContent, DocumentSegment, User
 from app.storage import Storage, StorageObjectNotFound
 
 logger = logging.getLogger(__name__)
@@ -86,7 +86,12 @@ def claim_document(
 
 
 def count_pending(session: Session, user_id: uuid.UUID, *, exclude: uuid.UUID | None = None) -> int:
-    """사용자의 미완료(UPLOADED·PROCESSING) 문서 수. exclude 문서는 세지 않는다."""
+    """사용자의 미완료(UPLOADED·PROCESSING) 문서 수. exclude 문서는 세지 않는다.
+
+    세기 전에 그 사용자의 users 행을 트랜잭션이 끝날 때까지 잠근다. 같은 사용자의 등록·재처리가
+    동시에 와도 세고 넣는(커밋하는) 사이에 끼어들지 못해 상한을 넘지 않는다.
+    """
+    session.execute(select(User.id).where(User.id == user_id).with_for_update())
     statement = (
         select(func.count())
         .select_from(Document)
