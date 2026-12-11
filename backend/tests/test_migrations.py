@@ -1,5 +1,8 @@
 """Alembic 마이그레이션을 실제 Postgres의 빈 database에 적용하고 되돌린다."""
 
+import os
+import subprocess
+import sys
 import uuid
 
 import psycopg
@@ -10,7 +13,14 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import URL
 
 from app.models import Base
-from tests.postgres import APP_TABLES, downgrade, fresh_database, libpq_dsn, upgrade
+from tests.postgres import (
+    APP_TABLES,
+    BACKEND_DIR,
+    downgrade,
+    fresh_database,
+    libpq_dsn,
+    upgrade,
+)
 
 
 def public_tables(db_url: URL) -> set[str]:
@@ -21,33 +31,78 @@ def public_tables(db_url: URL) -> set[str]:
     return {row[0] for row in rows} - {"alembic_version"}
 
 
+def rls_tables(db_url: URL) -> set[str]:
+    with psycopg.connect(libpq_dsn(db_url)) as conn:
+        rows = conn.execute(
+            "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relrowsecurity"
+        ).fetchall()
+    return {row[0] for row in rows} - {"alembic_version"}
+
+
 def constraint_exists(db_url: URL, name: str) -> bool:
     with psycopg.connect(libpq_dsn(db_url)) as conn:
         row = conn.execute("SELECT 1 FROM pg_constraint WHERE conname = %s", (name,)).fetchone()
     return row is not None
 
 
-def test_upgrade_head_and_downgrade_base_on_empty_database(pg_server: URL) -> None:
-    with fresh_database(pg_server) as db_url:
+def run_in_backend(db_url: URL, *args: str) -> subprocess.CompletedProcess[str]:
+    """README 절차의 명령을 backend/에서 DATABASE_URL만 바꿔 실행한다."""
+    env = os.environ | {"DATABASE_URL": libpq_dsn(db_url)}
+    return subprocess.run(
+        [sys.executable, *args], cwd=BACKEND_DIR, env=env, capture_output=True, text=True
+    )
+
+
+def test_readme_procedure_on_empty_postgres(pg_server: URL) -> None:
+    # Supabase 객체가 전혀 없는 빈 database에서 README의 명령을 그대로 실행한다.
+    with fresh_database(pg_server, bootstrap=False) as db_url:
         assert public_tables(db_url) == set()
 
-        upgrade(db_url)
+        for args in (
+            ("scripts/bootstrap_local_postgres.py",),
+            ("-m", "alembic", "upgrade", "head"),
+        ):
+            result = run_in_backend(db_url, *args)
+            assert result.returncode == 0, result.stderr
         assert public_tables(db_url) == APP_TABLES
+        assert rls_tables(db_url) == APP_TABLES
         # auth.users가 없는 일반 Postgres에서는 auth.users FK를 걸지 않는다.
         assert not constraint_exists(db_url, "users_id_auth_users_fkey")
 
-        downgrade(db_url)
+        result = run_in_backend(db_url, "-m", "alembic", "downgrade", "base")
+        assert result.returncode == 0, result.stderr
         assert public_tables(db_url) == set()
 
         # 되돌린 뒤 다시 올려도 된다.
-        upgrade(db_url)
+        result = run_in_backend(db_url, "-m", "alembic", "upgrade", "head")
+        assert result.returncode == 0, result.stderr
         assert public_tables(db_url) == APP_TABLES
+
+
+def test_bootstrap_is_idempotent(pg_server: URL) -> None:
+    with fresh_database(pg_server) as db_url:
+        result = run_in_backend(db_url, "scripts/bootstrap_local_postgres.py")
+        assert result.returncode == 0, result.stderr
+        upgrade(db_url)
+        downgrade(db_url)
+        upgrade(db_url)
+        assert rls_tables(db_url) == APP_TABLES
+
+
+def test_upgrade_head_without_supabase_objects_fails_with_hint(pg_server: URL) -> None:
+    # 0002는 auth.uid()를 만들지 않는다. 없으면 부트스트랩 방법을 알려 주며 멈추고,
+    # 한 트랜잭션으로 돌기 때문에 0001도 남지 않는다.
+    with fresh_database(pg_server, bootstrap=False) as db_url:
+        result = run_in_backend(db_url, "-m", "alembic", "upgrade", "head")
+        assert result.returncode != 0
+        assert "bootstrap_local_postgres.py" in result.stderr
+        assert public_tables(db_url) == set()
 
 
 def test_table_migration_runs_without_any_supabase_objects(pg_server: URL) -> None:
     # 0001(테이블)은 auth 스키마·역할이 전혀 없는 Postgres에서도 돈다.
-    # 0002(RLS)는 Supabase의 auth.uid()와 authenticated 역할을 전제로 한다.
-    with fresh_database(pg_server, supabase_auth=False) as db_url:
+    with fresh_database(pg_server, bootstrap=False) as db_url:
         upgrade(db_url, "0001")
         assert public_tables(db_url) == APP_TABLES
         downgrade(db_url)
@@ -99,12 +154,15 @@ def test_lookup_indexes_exist(pg_server: URL) -> None:
         "uq_document_segments_order",
         "ix_translations_user_id",
         "ix_translations_document_id",
+        "ix_translations_segment_id",
         "uq_vocabulary_user_term",
         "ix_vocabulary_user_id_next_review_at",
         "ix_vocabulary_contexts_vocabulary_id",
         "ix_vocabulary_contexts_document_id",
+        "ix_vocabulary_contexts_segment_id",
         "ix_vocabulary_reviews_vocabulary_id_reviewed_at",
         "ix_annotations_document_id",
+        "ix_annotations_segment_id",
         "ix_reading_sessions_user_id",
         "ix_reading_sessions_document_id",
     }

@@ -228,6 +228,7 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["segment_id"], ["document_segments.id"], ondelete="SET NULL"),
         sa.PrimaryKeyConstraint("id"),
     )
+    op.create_index(op.f("ix_annotations_segment_id"), "annotations", ["segment_id"], unique=False)
     op.create_index(
         op.f("ix_annotations_document_id"), "annotations", ["document_id"], unique=False
     )
@@ -254,6 +255,9 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index(
+        op.f("ix_translations_segment_id"), "translations", ["segment_id"], unique=False
+    )
+    op.create_index(
         op.f("ix_translations_document_id"), "translations", ["document_id"], unique=False
     )
     op.create_index(op.f("ix_translations_user_id"), "translations", ["user_id"], unique=False)
@@ -269,6 +273,12 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["segment_id"], ["document_segments.id"], ondelete="SET NULL"),
         sa.ForeignKeyConstraint(["vocabulary_id"], ["vocabulary.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
+    )
+    op.create_index(
+        op.f("ix_vocabulary_contexts_segment_id"),
+        "vocabulary_contexts",
+        ["segment_id"],
+        unique=False,
     )
     op.create_index(
         op.f("ix_vocabulary_contexts_document_id"),
@@ -287,11 +297,14 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_index(op.f("ix_vocabulary_contexts_vocabulary_id"), table_name="vocabulary_contexts")
     op.drop_index(op.f("ix_vocabulary_contexts_document_id"), table_name="vocabulary_contexts")
+    op.drop_index(op.f("ix_vocabulary_contexts_segment_id"), table_name="vocabulary_contexts")
     op.drop_table("vocabulary_contexts")
     op.drop_index(op.f("ix_translations_user_id"), table_name="translations")
     op.drop_index(op.f("ix_translations_document_id"), table_name="translations")
+    op.drop_index(op.f("ix_translations_segment_id"), table_name="translations")
     op.drop_table("translations")
     op.drop_index(op.f("ix_annotations_document_id"), table_name="annotations")
+    op.drop_index(op.f("ix_annotations_segment_id"), table_name="annotations")
     op.drop_table("annotations")
     op.drop_index(
         "ix_vocabulary_reviews_vocabulary_id_reviewed_at", table_name="vocabulary_reviews"

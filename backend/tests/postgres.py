@@ -40,33 +40,9 @@ APP_TABLES = {
     "reading_sessions",
 }
 
-# Supabase가 제공하는 것 중 마이그레이션(정책)이 기대하는 부분만 흉내 낸다.
-# auth.uid()는 Supabase 구현과 같이 request.jwt.claim.sub 또는 request.jwt.claims의 sub를 읽는다.
-SUPABASE_ROLES_SQL = """
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'anon') THEN
-        CREATE ROLE anon NOLOGIN;
-    END IF;
-    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'authenticated') THEN
-        CREATE ROLE authenticated NOLOGIN;
-    END IF;
-END
-$$;
-"""
-
-SUPABASE_AUTH_SQL = """
-CREATE SCHEMA auth;
-GRANT USAGE ON SCHEMA auth TO anon, authenticated;
-CREATE FUNCTION auth.uid() RETURNS uuid
-LANGUAGE sql STABLE
-AS $$
-    SELECT coalesce(
-        nullif(current_setting('request.jwt.claim.sub', true), ''),
-        nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'
-    )::uuid
-$$;
-"""
+# 일반 Postgres에 Supabase 대체물을 만드는 SQL. README 절차의 scripts/bootstrap_local_postgres.py와
+# 같은 파일을 쓴다.
+BOOTSTRAP_SQL_FILE = BACKEND_DIR / "scripts" / "bootstrap_local_postgres.sql"
 
 AUTH_USERS_SQL = "CREATE TABLE auth.users (id uuid PRIMARY KEY);"
 
@@ -149,9 +125,12 @@ def libpq_dsn(url: URL) -> str:
 
 @contextmanager
 def fresh_database(
-    server_url: URL, *, supabase_auth: bool = True, auth_users: bool = False
+    server_url: URL, *, bootstrap: bool = True, auth_users: bool = False
 ) -> Iterator[URL]:
-    """서버에 빈 database를 만들고, 필요하면 Supabase 대체물을 깐 뒤 URL을 돌려준다."""
+    """서버에 빈 database를 만들고, 필요하면 Supabase 대체물을 깐 뒤 URL을 돌려준다.
+
+    auth_users=True면 Supabase처럼 auth.users 테이블도 만든다.
+    """
     name = f"bariread_test_{uuid.uuid4().hex[:12]}"
     admin_dsn = libpq_dsn(server_url)
     with psycopg.connect(admin_dsn, autocommit=True) as admin:
@@ -159,9 +138,8 @@ def fresh_database(
     db_url = server_url.set(database=name)
     try:
         with psycopg.connect(libpq_dsn(db_url), autocommit=True) as conn:
-            if supabase_auth:
-                conn.execute(SUPABASE_ROLES_SQL)
-                conn.execute(SUPABASE_AUTH_SQL)
+            if bootstrap:
+                conn.execute(BOOTSTRAP_SQL_FILE.read_text(encoding="utf-8"))
                 if auth_users:
                     conn.execute(AUTH_USERS_SQL)
         yield db_url

@@ -143,7 +143,7 @@ class Translation(Base):
         ForeignKey("documents.id", ondelete="CASCADE"), index=True
     )
     segment_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("document_segments.id", ondelete="SET NULL")
+        ForeignKey("document_segments.id", ondelete="SET NULL"), index=True
     )
     source_text: Mapped[str] = mapped_column(Text, nullable=False)
     translated_text: Mapped[str] = mapped_column(Text, nullable=False)
@@ -192,7 +192,7 @@ class VocabularyContext(Base):
         ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
     )
     segment_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("document_segments.id", ondelete="SET NULL")
+        ForeignKey("document_segments.id", ondelete="SET NULL"), index=True
     )
     original_sentence: Mapped[str] = mapped_column(Text, nullable=False)
     contextual_meaning: Mapped[str | None] = mapped_column(Text)
@@ -227,7 +227,7 @@ class Annotation(Base):
         ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
     )
     segment_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("document_segments.id", ondelete="SET NULL")
+        ForeignKey("document_segments.id", ondelete="SET NULL"), index=True
     )
     annotation_type: Mapped[str] = mapped_column(String(16), nullable=False)
     selected_text: Mapped[str | None] = mapped_column(Text)

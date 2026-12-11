@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,7 +10,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/bariread"
-    supabase_jwt_secret: SecretStr
+    # Supabase JWT Secret은 32자 이상이다. 비어 있거나 짧으면 기동 시점에 실패시킨다.
+    supabase_jwt_secret: SecretStr = Field(min_length=32)
     # 쉼표로 구분한 origin 목록. 예: "http://localhost:3000,https://app.example.com"
     cors_origins: str = "http://localhost:3000"
 

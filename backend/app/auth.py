@@ -1,3 +1,4 @@
+import uuid
 from typing import Annotated
 
 import jwt
@@ -15,7 +16,7 @@ bearer_scheme = HTTPBearer(auto_error=False)
 
 
 class CurrentUser(BaseModel):
-    id: str
+    id: uuid.UUID
     email: str | None = None
 
 
@@ -46,4 +47,9 @@ def get_current_user(
         raise _unauthorized("Token expired") from exc
     except jwt.InvalidTokenError as exc:
         raise _unauthorized("Invalid token") from exc
-    return CurrentUser(id=claims["sub"], email=claims.get("email"))
+    try:
+        # Supabase의 sub는 auth.users.id(UUID)다. 이후 user_id 필터에 그대로 쓴다.
+        user_id = uuid.UUID(claims["sub"])
+    except ValueError as exc:
+        raise _unauthorized("Invalid token") from exc
+    return CurrentUser(id=user_id, email=claims.get("email"))

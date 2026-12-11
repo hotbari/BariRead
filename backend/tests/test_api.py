@@ -4,6 +4,7 @@ import uuid
 import jwt
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app.config import Settings, get_settings
 from app.main import create_app
@@ -74,6 +75,8 @@ def test_me_returns_token_user(client: TestClient) -> None:
         pytest.param(auth(make_token(aud=None)), id="no-audience"),
         pytest.param(auth(make_token(exp=None)), id="no-exp"),
         pytest.param(auth(make_token(sub=None)), id="no-sub"),
+        pytest.param(auth(make_token(sub="")), id="empty-sub"),
+        pytest.param(auth(make_token(sub="not-a-uuid")), id="non-uuid-sub"),
         pytest.param(auth(make_token(algorithm="HS512")), id="other-alg"),
         pytest.param(
             auth(jwt.encode({"sub": USER_ID, "aud": "authenticated"}, None, algorithm="none")),
@@ -102,7 +105,7 @@ def test_cors_allows_configured_origin(client: TestClient) -> None:
 
 
 def test_settings_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("SUPABASE_JWT_SECRET", "s")
+    monkeypatch.setenv("SUPABASE_JWT_SECRET", SECRET)
     monkeypatch.setenv("CORS_ORIGINS", "http://a.test, http://b.test")
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@db.test:5432/x")
     settings = Settings(_env_file=None)
@@ -112,5 +115,12 @@ def test_settings_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_settings_default_cors_origin(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CORS_ORIGINS", raising=False)
-    settings = Settings(_env_file=None, supabase_jwt_secret="s")
+    settings = Settings(_env_file=None, supabase_jwt_secret=SECRET)
     assert settings.cors_origin_list == ["http://localhost:3000"]
+
+
+@pytest.mark.parametrize("secret", ["", "too-short-secret"])
+def test_settings_rejects_empty_or_short_jwt_secret(secret: str) -> None:
+    # .env.example을 그대로 복사한 빈 값은 요청 시 500이 아니라 기동 시점에 실패해야 한다.
+    with pytest.raises(ValidationError, match="supabase_jwt_secret"):
+        Settings(_env_file=None, supabase_jwt_secret=secret)
