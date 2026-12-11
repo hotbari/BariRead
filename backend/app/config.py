@@ -26,6 +26,21 @@ class Settings(BaseSettings):
     supabase_service_role_key: SecretStr = SecretStr("")
     supabase_storage_bucket: str = "documents"
 
+    # 웹 아티클 가져오기. 연결·읽기 타임아웃이자 응답 하나(연결부터 본문 끝까지)의 시간 상한(초)
+    fetch_timeout_seconds: float = Field(default=15.0, gt=0)
+    # 가져올 웹 페이지의 최대 크기(바이트). 기본 5MB
+    fetch_max_bytes: int = Field(default=5 * 1024 * 1024, gt=0)
+    # 루프백·사설·링크로컬 등 내부 주소 가져오기를 허용한다. 로컬 테스트 서버용이며
+    # 운영에서는 켜지 않는다.
+    fetch_allow_private_hosts: bool = False
+    # PROCESSING이 된 지 이 시간(초)이 지나면 멈춘 처리(서버 재시작 등)로 보고 재처리를 허용한다.
+    processing_stale_seconds: int = Field(default=900, gt=0)
+    # 한 프로세스에서 동시에 처리(본문 추출)하는 문서 수. 나머지는 차례를 기다린다.
+    processing_concurrency: int = Field(default=4, gt=0)
+    # 사용자 한 명이 동시에 가질 수 있는 미완료(UPLOADED·PROCESSING) 문서 수.
+    # 넘으면 등록·재처리가 429다.
+    processing_max_pending_per_user: int = Field(default=10, gt=0)
+
     @field_validator("database_url")
     @classmethod
     def use_psycopg_driver(cls, value: str) -> str:

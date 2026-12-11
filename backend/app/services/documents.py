@@ -2,7 +2,7 @@
 
 모든 함수는 인증된 사용자의 user_id로 직접 거른다(RLS에 기대지 않는다, backend/README.md).
 등록 함수(register_pdf_document, register_url_document)는 status UPLOADED인 문서를 커밋하고
-돌려준다. 본문 추출(처리)은 이 함수들이 돌려준 문서를 받아 이어서 시작하면 된다.
+돌려준다. 본문 추출(처리)과 상태 전이는 app/services/processing.py가 맡는다.
 """
 
 import hashlib
@@ -62,11 +62,14 @@ def register_pdf_document(
     user_id: uuid.UUID,
     data: bytes,
     title: str | None,
+    title_is_default: bool,
     author: str | None,
 ) -> Document:
     """검증을 마친 PDF 바이트를 저장소와 documents에 등록한다.
 
-    같은 사용자가 같은 파일(SHA-256)을 이미 등록했으면 DuplicateDocumentError.
+    title_is_default는 title이 사용자가 정한 값이 아닌지(파일 이름 등)이며, True면 처리할 때 PDF
+    메타데이터의 제목으로 바꿀 수 있다. 같은 사용자가 같은 파일(SHA-256)을 이미 등록했으면
+    DuplicateDocumentError.
     """
     content_hash = hashlib.sha256(data).hexdigest()
     is_same_file = Document.content_hash == content_hash
@@ -78,7 +81,9 @@ def register_pdf_document(
         id=document_id,
         user_id=user_id,
         title=title or DEFAULT_TITLE,
+        title_is_default=title_is_default,
         author=author,
+        author_is_default=author is None,
         document_type="PDF",
         file_path=key,
         content_hash=content_hash,
@@ -108,7 +113,7 @@ def register_url_document(
     title: str | None,
     author: str | None,
 ) -> Document:
-    """정규화된 URL을 웹 문서로 등록한다. URL을 가져오지는 않는다.
+    """정규화된 URL을 웹 문서로 등록한다. URL은 처리(app/services/processing.py)할 때 가져온다.
 
     같은 사용자가 같은 URL을 이미 등록했으면 DuplicateDocumentError.
     """
@@ -117,7 +122,9 @@ def register_url_document(
     document = Document(
         user_id=user_id,
         title=title or url,
+        title_is_default=title is None,
         author=author,
+        author_is_default=author is None,
         source_url=url,
         document_type="WEB",
         status="UPLOADED",
@@ -139,10 +146,14 @@ def list_documents(session: Session, user_id: uuid.UUID) -> list[Document]:
 def update_document(
     session: Session, user_id: uuid.UUID, document_id: uuid.UUID, changes: dict[str, Any]
 ) -> Document:
-    """changes의 키(title, author)만 바꾼다."""
+    """changes의 키(title, author)만 바꾼다. 바꾼 제목·작성자는 처리 결과로 덮어쓰지 않는다."""
     document = get_owned_document(session, user_id, document_id)
     for field, value in changes.items():
         setattr(document, field, value)
+    if "title" in changes:
+        document.title_is_default = False
+    if "author" in changes:
+        document.author_is_default = False
     session.commit()
     return document
 

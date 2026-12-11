@@ -62,7 +62,7 @@
           "documents"
         ],
         "summary": "Create Document",
-        "description": "PDF 파일(multipart/form-data) 또는 웹 URL(application/json)로 문서를 등록한다.\n\n등록 직후 status는 UPLOADED다. 같은 사용자가 같은 파일(SHA-256)이나 같은 정규화 URL을 다시\n등록하면 409와 기존 문서 id를 돌려준다.",
+        "description": "PDF 파일(multipart/form-data) 또는 웹 URL(application/json)로 문서를 등록한다.\n\n등록 직후 status는 UPLOADED이며, 응답을 보낸 뒤 백그라운드에서 본문 추출을 시작한다\n(PROCESSING → READY 또는 FAILED). 같은 사용자가 같은 파일(SHA-256)이나 같은 정규화 URL을 다시\n등록하면 409와 기존 문서 id를 돌려준다. 처리가 끝나지 않은(UPLOADED·PROCESSING) 본인 문서가\nPROCESSING_MAX_PENDING_PER_USER(기본 10)개 이상이면 429다.",
         "operationId": "create_document_api_v1_documents_post",
         "requestBody": {
           "content": {
@@ -155,6 +155,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DuplicateDocument"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "처리가 끝나지 않은 본인 문서가 너무 많음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
                 }
               }
             }
@@ -351,6 +361,85 @@
           },
           "404": {
             "description": "없거나 다른 사용자의 리소스",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/documents/{document_id}/process": {
+      "post": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Reprocess Document",
+        "description": "문서를 다시 처리한다. 상태를 PROCESSING으로 바꿔 돌려주고 백그라운드에서 추출한다.\n\n처리가 성공하면 기존 세그먼트·본문을 새 결과로 바꾸고(READY), 실패하면(FAILED) 기존 결과를\n그대로 둔다.\n이미 PROCESSING이면 409다. 단 PROCESSING이 된 지 PROCESSING_STALE_SECONDS(기본 900초)가\n지났으면 멈춘 처리(서버 재시작 등)로 보고 다시 처리한다. 이 문서 말고도 처리가 끝나지 않은\n본인 문서가 PROCESSING_MAX_PENDING_PER_USER개 이상이면 429다.",
+        "operationId": "reprocess_document_api_v1_documents__document_id__process_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentRead"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "없거나 다른 사용자의 리소스",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "이미 처리 중(PROCESSING)인 문서",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "처리가 끝나지 않은 본인 문서가 너무 많음",
             "content": {
               "application/json": {
                 "schema": {
@@ -817,6 +906,60 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "failure_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "PDF_ENCRYPTED",
+                  "PDF_INVALID",
+                  "PDF_NO_TEXT",
+                  "PDF_TOO_LARGE",
+                  "FILE_MISSING",
+                  "URL_BLOCKED",
+                  "ROBOTS_DISALLOWED",
+                  "FETCH_TIMEOUT",
+                  "FETCH_HTTP_ERROR",
+                  "FETCH_FAILED",
+                  "TOO_MANY_REDIRECTS",
+                  "RESPONSE_TOO_LARGE",
+                  "UNSUPPORTED_CONTENT_TYPE",
+                  "WEB_NO_CONTENT",
+                  "INTERNAL_ERROR"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Code",
+            "description": "FAILED일 때 실패 사유 코드. 그 밖의 상태에서는 null"
+          },
+          "failure_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Message",
+            "description": "FAILED일 때 사용자에게 보여 줄 실패 사유. 그 밖의 상태에서는 null"
+          },
+          "published_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published Date",
+            "description": "웹 아티클에서 추출한 발행일. 없거나 PDF면 null"
           }
         },
         "type": "object",
@@ -828,7 +971,10 @@
           "document_type",
           "source_language",
           "status",
-          "created_at"
+          "created_at",
+          "failure_code",
+          "failure_message",
+          "published_date"
         ],
         "title": "DocumentRead"
       },

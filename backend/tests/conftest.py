@@ -1,7 +1,11 @@
 import os
-from collections.abc import Iterator
+import socket
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from ipaddress import IPv4Address, ip_address
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -13,7 +17,9 @@ from sqlalchemy.engine import URL
 os.environ["SUPABASE_JWT_SECRET"] = "test-jwt-secret-at-least-32-bytes-long!!"
 
 from app.config import Settings, get_settings  # noqa: E402
+from app.extraction import fetch  # noqa: E402
 from app.main import create_app  # noqa: E402
+from tests.local_site import LocalSite  # noqa: E402
 from tests.postgres import (  # noqa: E402
     find_pg_bin,
     fresh_database,
@@ -24,6 +30,47 @@ from tests.postgres import (  # noqa: E402
     wait_until_ready,
 )
 from tests.tokens import SECRET  # noqa: E402
+
+
+def _is_numeric_address(host: str) -> bool:
+    """DNS를 거치지 않고 해석되는 주소(IP 리터럴, 127.1 같은 축약 IPv4 표기)인가."""
+    try:
+        ip_address(host)
+    except ValueError:
+        try:
+            socket.inet_aton(host)
+        except OSError:
+            return False
+    return True
+
+
+@pytest.fixture(autouse=True)
+def no_external_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """웹 문서 처리가 외부 네트워크로 나가지 않게 IP 리터럴과 localhost만 해석한다.
+
+    등록한 URL(https://example.com 등)은 백그라운드 처리에서 FETCH_FAILED로 끝난다.
+    """
+    real_resolve = fetch.resolve_host
+
+    def resolve(host: str, port: int) -> list[str]:
+        if host != "localhost" and not _is_numeric_address(host):
+            raise socket.gaierror(socket.EAI_NONAME, f"테스트는 외부 DNS를 쓰지 않는다: {host}")
+        return real_resolve(host, port)
+
+    monkeypatch.setattr(fetch, "resolve_host", resolve)
+
+
+@pytest.fixture
+def public_test_server(monkeypatch: pytest.MonkeyPatch, site: LocalSite) -> None:
+    """로컬 테스트 서버(127.0.0.1과 그 포트) 하나만 공인 사이트처럼 취급한다.
+
+    다른 주소·포트는 실제 정책으로 검사한다. "공인 사이트가 내부 주소로 리다이렉트하는" 상황을
+    로컬 서버로 만들 때 쓴다.
+    """
+    real = fetch.is_public_address
+    test_ip = IPv4Address("127.0.0.1")
+    monkeypatch.setattr(fetch, "is_public_address", lambda ip: ip == test_ip or real(ip))
+    monkeypatch.setattr(fetch, "ALLOWED_PORTS", fetch.ALLOWED_PORTS | {site.port})
 
 
 @pytest.fixture(scope="session")
@@ -69,16 +116,18 @@ class Api:
 TEST_MAX_UPLOAD_BYTES = 4096
 
 
-@pytest.fixture
-def api(app_db: URL, tmp_path: Path) -> Iterator[Api]:
-    """실제 Postgres와 임시 디렉터리 로컬 저장소에 붙은 앱."""
-    storage_dir = tmp_path / "storage"
+@contextmanager
+def running_api(app_db: URL, storage_dir: Path, **overrides: Any) -> Iterator[Api]:
+    """실제 Postgres와 storage_dir 로컬 저장소에 붙은 앱. overrides는 Settings 값을 바꾼다."""
     settings = Settings(
         _env_file=None,
-        supabase_jwt_secret=SECRET,
-        database_url=app_db.render_as_string(hide_password=False),
-        storage_dir=str(storage_dir),
-        max_upload_bytes=TEST_MAX_UPLOAD_BYTES,
+        **{
+            "supabase_jwt_secret": SECRET,
+            "database_url": app_db.render_as_string(hide_password=False),
+            "storage_dir": str(storage_dir),
+            "max_upload_bytes": TEST_MAX_UPLOAD_BYTES,
+            **overrides,
+        },
     )
     app = create_app(settings)
     app.dependency_overrides[get_settings] = lambda: settings
@@ -87,3 +136,28 @@ def api(app_db: URL, tmp_path: Path) -> Iterator[Api]:
             yield Api(client, app, settings, libpq_dsn(app_db), storage_dir)
     finally:
         app.state.engine.dispose()
+
+
+@pytest.fixture
+def api(app_db: URL, tmp_path: Path) -> Iterator[Api]:
+    """실제 Postgres와 임시 디렉터리 로컬 저장소에 붙은 앱."""
+    with running_api(app_db, tmp_path / "storage") as api:
+        yield api
+
+
+@pytest.fixture
+def make_api(app_db: URL, tmp_path: Path) -> Iterator[Callable[..., Api]]:
+    """설정을 바꾼 앱을 만든다. 예: make_api(fetch_allow_private_hosts=True)"""
+    with ExitStack() as stack:
+
+        def make(**overrides: Any) -> Api:
+            return stack.enter_context(running_api(app_db, tmp_path / "storage", **overrides))
+
+        yield make
+
+
+@pytest.fixture
+def site() -> Iterator[LocalSite]:
+    """루프백에서 도는 테스트용 웹 서버(tests/local_site.py)."""
+    with LocalSite() as running:
+        yield running

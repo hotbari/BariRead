@@ -1,13 +1,20 @@
 """문서 API를 실제 Postgres와 임시 로컬 저장소에서 검증한다."""
 
 import hashlib
+import json
+import socket
 import uuid
+from collections.abc import Iterator
+from urllib.parse import urlsplit
 
+import anyio
 import psycopg
 import pytest
 
+from app.api.documents import MULTIPART_OVERHEAD_BYTES
 from tests.conftest import TEST_MAX_UPLOAD_BYTES, Api
 from tests.fake_supabase import FakeSupabaseStorage
+from tests.live_server import live_server
 from tests.tokens import user_headers
 
 DOCUMENTS = "/api/v1/documents"
@@ -97,6 +104,9 @@ def test_upload_pdf_registers_document_and_stores_file_per_user(api: Api, alice:
         "source_language",
         "status",
         "created_at",
+        "failure_code",
+        "failure_message",
+        "published_date",
     }
 
     key = f"{alice}/{body['id']}.pdf"
@@ -144,6 +154,116 @@ def test_upload_size_limit(api: Api, alice: uuid.UUID) -> None:
     assert len(stored_files(api)) == 1
 
 
+BOUNDARY = "test-boundary"
+UPLOAD_HEAD = (
+    f'--{BOUNDARY}\r\nContent-Disposition: form-data; name="file"; filename="big.pdf"\r\n'
+    "Content-Type: application/pdf\r\n\r\n%PDF-1.7\n"
+).encode()
+CHUNK = 8 * 1024
+
+
+def big_upload_chunks(total: int) -> Iterator[bytes]:
+    """파일 파트 하나로 된 multipart 본문(total바이트 남짓)을 CHUNK씩 나눠 준다."""
+    yield UPLOAD_HEAD
+    sent = len(UPLOAD_HEAD)
+    while sent < total:
+        yield b"0" * CHUNK
+        sent += CHUNK
+
+
+def post_streaming(
+    api: Api, headers: dict[str, str], chunks: Iterator[bytes], content_length: int | None
+) -> tuple[int, dict, int]:
+    """앱을 ASGI로 직접 불러 업로드를 조각으로 보낸다.
+
+    (응답 상태, 응답 본문, 앱이 받아 간 요청 본문 바이트 수)를 돌려준다.
+    """
+    request_headers = [(k.lower().encode(), v.encode()) for k, v in headers.items()]
+    request_headers.append((b"content-type", f"multipart/form-data; boundary={BOUNDARY}".encode()))
+    if content_length is not None:
+        request_headers.append((b"content-length", str(content_length).encode()))
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": DOCUMENTS,
+        "raw_path": DOCUMENTS.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": request_headers,
+        "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
+    }
+    pulled = 0
+    response: dict = {"body": b""}
+
+    async def receive() -> dict:
+        nonlocal pulled
+        chunk = next(chunks, None)
+        if chunk is None:
+            return {"type": "http.request", "body": b"", "more_body": False}
+        pulled += len(chunk)
+        return {"type": "http.request", "body": chunk, "more_body": True}
+
+    async def send(message: dict) -> None:
+        if message["type"] == "http.response.start":
+            response["status"] = message["status"]
+        elif message["type"] == "http.response.body":
+            response["body"] += message.get("body", b"")
+
+    anyio.run(api.app, scope, receive, send)
+    return response["status"], json.loads(response["body"]), pulled
+
+
+BIG_UPLOAD_BYTES = 4 * 1024 * 1024
+
+
+def test_upload_without_content_length_is_cut_off_while_streaming(
+    api: Api, alice: uuid.UUID
+) -> None:
+    # chunked 전송(Content-Length 없음): 한도를 넘는 순간 413으로 멈추고 나머지 본문은 받지 않는다.
+    status, body, pulled = post_streaming(
+        api, user_headers(alice), big_upload_chunks(BIG_UPLOAD_BYTES), content_length=None
+    )
+    assert status == 413
+    assert str(TEST_MAX_UPLOAD_BYTES) in body["detail"]
+    assert pulled <= TEST_MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES + CHUNK
+    assert count_documents(api, alice) == 0
+    assert stored_files(api) == []
+
+
+def test_upload_with_large_content_length_is_rejected_before_reading(
+    api: Api, alice: uuid.UUID
+) -> None:
+    status, body, pulled = post_streaming(
+        api,
+        user_headers(alice),
+        big_upload_chunks(BIG_UPLOAD_BYTES),
+        content_length=BIG_UPLOAD_BYTES,
+    )
+    assert (status, pulled) == (413, 0)
+    assert str(TEST_MAX_UPLOAD_BYTES) in body["detail"]
+
+
+def test_upload_content_length_check_on_real_server(api: Api, alice: uuid.UUID) -> None:
+    # 실제 서버에 헤더만 보내도(본문을 보내지 않아도) 413이 바로 온다.
+    authorization = user_headers(alice)["Authorization"]
+    with live_server(api.app) as base:
+        address = urlsplit(base)
+        head = (
+            f"POST {DOCUMENTS} HTTP/1.1\r\nHost: {address.netloc}\r\n"
+            f"Authorization: {authorization}\r\n"
+            f"Content-Type: multipart/form-data; boundary={BOUNDARY}\r\n"
+            f"Content-Length: {100 * 1024 * 1024}\r\n\r\n"
+        )
+        with socket.create_connection((address.hostname, address.port), timeout=5) as sock:
+            sock.sendall(head.encode())
+            response = sock.recv(65536)
+    assert response.startswith(b"HTTP/1.1 413")
+
+
 def test_upload_without_file_is_422(api: Api, alice: uuid.UUID) -> None:
     response = api.client.post(
         DOCUMENTS, headers=user_headers(alice), files={"other": ("a.pdf", PDF)}
@@ -156,6 +276,27 @@ def test_upload_rejects_too_long_title(api: Api, alice: uuid.UUID) -> None:
     response = upload(api, user_headers(alice), title="t" * 501)
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["body", "title"]
+
+
+@pytest.mark.parametrize("field", ["title", "author"])
+def test_upload_rejects_nul_in_fields(api: Api, alice: uuid.UUID, field: str) -> None:
+    response = upload(api, user_headers(alice), **{field: "a\x00b"})
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", field]
+    assert count_documents(api, alice) == 0
+
+
+def test_upload_filename_with_nul_is_cleaned(api: Api, alice: uuid.UUID) -> None:
+    # httpx는 파일 이름의 NUL을 %00으로 바꾸므로 multipart 본문을 직접 만든다.
+    head = UPLOAD_HEAD.replace(b'filename="big.pdf"', b'filename="bad\x00name.pdf"')
+    body = head.removesuffix(b"%PDF-1.7\n") + PDF + f"\r\n--{BOUNDARY}--\r\n".encode()
+    response = api.client.post(
+        DOCUMENTS,
+        headers=user_headers(alice) | {"Content-Type": f"multipart/form-data; boundary={BOUNDARY}"},
+        content=body,
+    )
+    assert response.status_code == 201
+    assert response.json()["title"] == "badname"
 
 
 def test_unsupported_content_type_is_415(api: Api, alice: uuid.UUID) -> None:
@@ -289,12 +430,22 @@ def test_register_url_title_defaults_to_url(api: Api, alice: uuid.UUID) -> None:
         "https://user:pass@example.com/",
         "https://example.com:99999/",
         "https://example.com/" + "a" * 2048,
+        "https://example.com/a\x00b",
+        "https://exa\x00mple.com/",
     ],
 )
 def test_register_url_rejects_invalid_urls(api: Api, alice: uuid.UUID, url: str) -> None:
     response = register_url(api, user_headers(alice), url)
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["body", "url"]
+    assert count_documents(api, alice) == 0
+
+
+@pytest.mark.parametrize("field", ["title", "author"])
+def test_register_url_rejects_nul_in_fields(api: Api, alice: uuid.UUID, field: str) -> None:
+    response = register_url(api, user_headers(alice), "https://example.com/nul", **{field: "\x00"})
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", field]
     assert count_documents(api, alice) == 0
 
 
@@ -328,7 +479,13 @@ def test_get_document(api: Api, alice: uuid.UUID) -> None:
     created = upload(api, user_headers(alice)).json()
     response = api.client.get(f"{DOCUMENTS}/{created['id']}", headers=user_headers(alice))
     assert response.status_code == 200
-    assert response.json() == created
+    # 시그니처만 있는 가짜 PDF라 등록 뒤 백그라운드 처리가 FAILED(PDF_INVALID)로 끝난다.
+    body = response.json()
+    assert body == created | {
+        "status": "FAILED",
+        "failure_code": "PDF_INVALID",
+        "failure_message": body["failure_message"],
+    }
 
 
 def test_patch_updates_only_sent_fields(api: Api, alice: uuid.UUID) -> None:
@@ -348,7 +505,17 @@ def test_patch_updates_only_sent_fields(api: Api, alice: uuid.UUID) -> None:
     assert api.client.get(url, headers=headers).json()["author"] == "Lee"
 
 
-@pytest.mark.parametrize("body", [{"title": None}, {"title": ""}, {"title": "   "}, {"author": ""}])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"title": None},
+        {"title": ""},
+        {"title": "   "},
+        {"author": ""},
+        {"title": "a\x00b"},
+        {"author": "\x00"},
+    ],
+)
 def test_patch_rejects_empty_title_or_author(api: Api, alice: uuid.UUID, body: dict) -> None:
     headers = user_headers(alice)
     doc = upload(api, headers, title="Keep").json()
@@ -525,6 +692,7 @@ def other_user_requests(document_id: str) -> list[tuple[str, str, dict]]:
         ("GET", f"{base}/segments", {}),
         ("GET", f"{base}/file", {}),
         ("GET", f"{base}/reading-position", {}),
+        ("POST", f"{base}/process", {}),
         ("POST", "/api/v1/reading-sessions", {"json": {"document_id": document_id}}),
     ]
 
@@ -532,8 +700,9 @@ def other_user_requests(document_id: str) -> list[tuple[str, str, dict]]:
 def test_other_users_document_is_404_and_untouched(
     api: Api, alice: uuid.UUID, bob: uuid.UUID
 ) -> None:
-    doc = upload(api, user_headers(alice), title="Mine").json()
-    insert_segments(api, doc["id"], 1)
+    created = upload(api, user_headers(alice), title="Mine").json()
+    insert_segments(api, created["id"], 1)
+    doc = api.client.get(f"{DOCUMENTS}/{created['id']}", headers=user_headers(alice)).json()
 
     for method, url, kwargs in other_user_requests(doc["id"]):
         response = api.client.request(method, url, headers=user_headers(bob), **kwargs)
@@ -569,6 +738,7 @@ def test_invalid_document_id_is_422(api: Api, alice: uuid.UUID) -> None:
         ("GET", "/{id}/segments"),
         ("GET", "/{id}/file"),
         ("GET", "/{id}/reading-position"),
+        ("POST", "/{id}/process"),
     ],
 )
 def test_document_endpoints_require_auth(api: Api, method: str, path: str) -> None:

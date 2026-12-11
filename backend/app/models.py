@@ -10,11 +10,13 @@ tests/test_migrations.py가 둘의 차이를 검사한다.
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -96,6 +98,22 @@ class Document(Base):
     created_at: Mapped[datetime] = _created_at()
     # 업로드한 PDF 파일의 SHA-256(소문자 hex). 웹 문서는 NULL
     content_hash: Mapped[str | None] = mapped_column(String(64))
+    # 본문 추출이 FAILED일 때의 사유 코드(app.extraction.FailureCode)와 사용자에게 보여 줄 문장
+    failure_code: Mapped[str | None] = mapped_column(String(32))
+    failure_message: Mapped[str | None] = mapped_column(Text)
+    # 마지막으로 PROCESSING이 된 시각. 오래된 PROCESSING(서버 재시작 등)을 가려 재처리를 허용한다.
+    processing_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 웹 아티클의 발행일(추출할 수 있을 때)
+    published_date: Mapped[date | None] = mapped_column(Date)
+    # title을 사용자가 정하지 않아 기본값(파일 이름·URL)이나 추출한 메타데이터로 채웠는가.
+    # True일 때만 추출 결과의 제목으로 바꾼다.
+    title_is_default: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    # author도 같다. 사용자가 정하거나 지운(PATCH null) 작성자는 추출 결과로 바꾸지 않는다.
+    author_is_default: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
 
     __table_args__ = (
         CheckConstraint(_in("document_type", DOCUMENT_TYPES), name="ck_documents_document_type"),

@@ -105,6 +105,10 @@ def test_ended_at_before_started_at_is_422(api: Api, alice: uuid.UUID) -> None:
         {"ended_at": "2026-12-11T10:00:00"},  # 시간대 없는 시각
         {"last_position": [1, 2]},  # JSON 객체가 아님
         {"last_position": "page 3"},
+        # NUL 문자는 jsonb에 저장할 수 없다(값, 키, 중첩 값 모두).
+        {"last_position": {"segment_index": 1, "note": "a\x00b"}},
+        {"last_position": {"a\x00": 1}},
+        {"last_position": {"items": [{"text": "\x00"}]}},
     ],
 )
 def test_update_rejects_invalid_values(api: Api, alice: uuid.UUID, body: dict) -> None:
@@ -114,6 +118,16 @@ def test_update_rejects_invalid_values(api: Api, alice: uuid.UUID, body: dict) -
     ).json()
     response = api.client.patch(f"{SESSIONS}/{created['id']}", headers=headers, json=body)
     assert response.status_code == 422
+
+
+def test_create_rejects_nul_in_last_position(api: Api, alice: uuid.UUID) -> None:
+    response = api.client.post(
+        SESSIONS,
+        headers=user_headers(alice),
+        json={"document_id": create_document(api, alice), "last_position": {"k": "\x00"}},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "last_position"]
 
 
 def test_reading_position_is_latest_recorded_position(api: Api, alice: uuid.UUID) -> None:
