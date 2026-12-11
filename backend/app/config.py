@@ -1,6 +1,7 @@
 from functools import lru_cache
+from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,6 +16,16 @@ class Settings(BaseSettings):
     # 쉼표로 구분한 origin 목록. 예: "http://localhost:3000,https://app.example.com"
     cors_origins: str = "http://localhost:3000"
 
+    # 업로드 PDF의 최대 크기(바이트). 기본 50MB.
+    max_upload_bytes: int = Field(default=50 * 1024 * 1024, gt=0)
+    # 원본 파일 저장소. local: storage_dir 아래 디스크, supabase: Supabase Storage 버킷
+    storage_backend: Literal["local", "supabase"] = "local"
+    # 상대 경로는 서버를 실행한 디렉터리(보통 backend/) 기준이다.
+    storage_dir: str = "storage"
+    supabase_url: str = ""
+    supabase_service_role_key: SecretStr = SecretStr("")
+    supabase_storage_bucket: str = "documents"
+
     @field_validator("database_url")
     @classmethod
     def use_psycopg_driver(cls, value: str) -> str:
@@ -23,6 +34,18 @@ class Settings(BaseSettings):
             if value.startswith(prefix):
                 return "postgresql+psycopg://" + value.removeprefix(prefix)
         return value
+
+    @model_validator(mode="after")
+    def require_supabase_storage_settings(self) -> "Settings":
+        # Supabase Storage를 고르고 접속 정보를 비워 두면 업로드 시점이 아니라
+        # 기동 시점에 실패시킨다.
+        if self.storage_backend == "supabase" and not (
+            self.supabase_url and self.supabase_service_role_key.get_secret_value()
+        ):
+            raise ValueError(
+                "STORAGE_BACKEND=supabase에는 SUPABASE_URL과 SUPABASE_SERVICE_ROLE_KEY가 필요하다"
+            )
+        return self
 
     @property
     def cors_origin_list(self) -> list[str]:

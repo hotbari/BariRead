@@ -94,10 +94,28 @@ class Document(Base):
     source_language: Mapped[str | None] = mapped_column(String(16))
     status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="UPLOADED")
     created_at: Mapped[datetime] = _created_at()
+    # 업로드한 PDF 파일의 SHA-256(소문자 hex). 웹 문서는 NULL
+    content_hash: Mapped[str | None] = mapped_column(String(64))
 
     __table_args__ = (
         CheckConstraint(_in("document_type", DOCUMENT_TYPES), name="ck_documents_document_type"),
         CheckConstraint(_in("status", DOCUMENT_STATUSES), name="ck_documents_status"),
+        # PRD 2.2 중복 등록 감지: 같은 사용자는 같은 파일·같은 URL을 한 번만 등록한다.
+        # 다른 사용자는 같은 파일을 따로 등록할 수 있다. 중복 조회도 이 인덱스가 맡는다.
+        Index(
+            "uq_documents_user_content_hash",
+            "user_id",
+            "content_hash",
+            unique=True,
+            postgresql_where=text("content_hash IS NOT NULL"),
+        ),
+        Index(
+            "uq_documents_user_source_url",
+            "user_id",
+            "source_url",
+            unique=True,
+            postgresql_where=text("source_url IS NOT NULL"),
+        ),
     )
 
 
