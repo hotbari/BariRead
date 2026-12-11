@@ -25,8 +25,8 @@ from sqlalchemy.engine import URL, make_url
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 
-# PRD 5.2의 테이블
-APP_TABLES = {
+# PRD 5.2의 테이블(0001이 만든다)
+INITIAL_TABLES = {
     "users",
     "user_preferences",
     "documents",
@@ -39,6 +39,9 @@ APP_TABLES = {
     "annotations",
     "reading_sessions",
 }
+# AI 사용량과 캐시(0005, PRD 6.4)
+AI_TABLES = {"ai_usage", "ai_cache"}
+APP_TABLES = INITIAL_TABLES | AI_TABLES
 
 # 일반 Postgres에 Supabase 대체물을 만드는 SQL. README 절차의 scripts/bootstrap_local_postgres.py와
 # 같은 파일을 쓴다.

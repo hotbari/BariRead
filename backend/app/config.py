@@ -41,6 +41,21 @@ class Settings(BaseSettings):
     # 넘으면 등록·재처리가 429다.
     processing_max_pending_per_user: int = Field(default=10, gt=0)
 
+    # AI 공급자. anthropic(기본) 또는 fake(결정론적 가짜 응답, 키 불필요·네트워크 없음)
+    ai_provider: Literal["anthropic", "fake"] = "anthropic"
+    # anthropic일 때 필요하다. 서버에만 두며 로그에 남기지 않는다. 없으면 앱이 시작되지 않는다.
+    anthropic_api_key: SecretStr = SecretStr("")
+    ai_model: str = Field(default="claude-haiku-5-5", min_length=1)
+    # 모델이 생각하는 깊이(output_config.effort). 분석은 짧은 구조화 응답이라 low로 둔다.
+    ai_effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
+    # 공급자 호출 한 번의 시간 상한(초). 넘으면 504
+    ai_timeout_seconds: float = Field(default=30.0, gt=0)
+    # 선택 텍스트 최대 글자 수. 넘으면 413
+    ai_word_max_chars: int = Field(default=64, gt=0)
+    ai_sentence_max_chars: int = Field(default=1000, gt=0)
+    # 사용자 한 명이 UTC 하루에 할 수 있는 AI 호출(캐시 적중 제외) 수. 넘으면 429
+    ai_daily_request_limit: int = Field(default=200, gt=0)
+
     @field_validator("database_url")
     @classmethod
     def use_psycopg_driver(cls, value: str) -> str:

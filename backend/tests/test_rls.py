@@ -14,7 +14,7 @@ import psycopg
 import pytest
 from sqlalchemy.engine import URL
 
-from tests.postgres import APP_TABLES, fresh_database, libpq_dsn, upgrade
+from tests.postgres import AI_TABLES, APP_TABLES, fresh_database, libpq_dsn, upgrade
 
 USER_A = uuid.UUID("00000000-0000-0000-0000-00000000000a")
 USER_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
@@ -76,6 +76,17 @@ SEED_STATEMENTS = [
         "reading_sessions",
         "INSERT INTO reading_sessions (user_id, document_id) "
         "VALUES (%(user)s, %(documents)s) RETURNING id",
+    ),
+    (
+        "ai_usage",
+        "INSERT INTO ai_usage (user_id, kind, model, input_tokens, output_tokens, cache_hit) "
+        "VALUES (%(user)s, 'word_analysis', 'm', 10, 5, false) RETURNING id",
+    ),
+    (
+        "ai_cache",
+        "INSERT INTO ai_cache (user_id, document_id, kind, cache_key, model, prompt_version, "
+        "result) VALUES (%(user)s, %(documents)s, 'word_analysis', %(title)s, 'm', 'v1', '{}') "
+        "RETURNING id",
     ),
 ]
 
@@ -155,7 +166,8 @@ def test_user_reads_only_own_rows(seeded: Seed, table: str) -> None:
             assert keys(conn, table) == {seeded.rows[key][table]}
 
 
-@pytest.mark.parametrize("table", sorted(APP_TABLES - {"users"}))
+# users와 AI 테이블은 클라이언트가 읽기만 한다(아래 별도 테스트).
+@pytest.mark.parametrize("table", sorted(APP_TABLES - {"users"} - AI_TABLES))
 def test_user_modifies_only_own_rows(seeded: Seed, table: str) -> None:
     pk = PRIMARY_KEYS[table]
     own, other = seeded.rows["a"][table], seeded.rows["b"][table]
@@ -177,6 +189,32 @@ def test_users_table_is_read_only_for_clients(seeded: Seed) -> None:
     with as_role(seeded.dsn, USER_A) as conn:
         with pytest.raises(psycopg.errors.InsufficientPrivilege, match="row-level security"):
             conn.execute("INSERT INTO users (id, email) VALUES (%s, 'x@example.com')", (USER_A,))
+
+
+AI_TABLE_INSERTS = {
+    "ai_usage": "INSERT INTO ai_usage (user_id, kind, model, cache_hit) "
+    "VALUES (%(user_a)s, 'word_analysis', 'm', false)",
+    "ai_cache": "INSERT INTO ai_cache (user_id, document_id, kind, cache_key, model, "
+    "prompt_version, result) "
+    "VALUES (%(user_a)s, %(documents_a)s, 'word_analysis', 'k', 'm', 'v1', '{}')",
+}
+
+
+@pytest.mark.parametrize("table", sorted(AI_TABLES))
+def test_ai_tables_are_read_only_for_clients(seeded: Seed, table: str) -> None:
+    # 사용량·캐시는 서버만 쓴다. 본인 행이라도 지워 한도를 피하거나 캐시를 바꾸지 못한다.
+    own = seeded.rows["a"][table]
+    with as_role(seeded.dsn, USER_A) as conn:
+        assert keys(conn, table) == {own}
+        assert conn.execute(f"UPDATE {table} SET kind = 'x' WHERE id = %s", (own,)).rowcount == 0
+        assert conn.execute(f"DELETE FROM {table} WHERE id = %s", (own,)).rowcount == 0
+    with as_role(seeded.dsn, USER_A) as conn:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege, match="row-level security"):
+            conn.execute(AI_TABLE_INSERTS[table], seeded.params())
+    with psycopg.connect(seeded.dsn) as conn:
+        assert conn.execute(f"SELECT kind FROM {table} WHERE id = %s", (own,)).fetchone() == (
+            "word_analysis",
+        )
 
 
 @pytest.mark.parametrize(
@@ -350,4 +388,4 @@ def test_clients_cannot_touch_alembic_version(seeded: Seed, role: str, sql: str)
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute(sql)
     with psycopg.connect(seeded.dsn) as conn:
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0004",)
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0005",)

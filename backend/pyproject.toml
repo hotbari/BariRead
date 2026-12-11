@@ -5,6 +5,7 @@ description = "BariRead API 서버"
 requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.14",
+    "anthropic>=2.20.0",
     "fastapi>=0.115",
     "httpx>=0.29.0",
     "psycopg[binary]>=3.2",

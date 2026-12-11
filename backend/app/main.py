@@ -4,6 +4,7 @@ import anyio
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.ai import create_provider
 from app.api.router import api_router
 from app.config import Settings, get_settings
 from app.db import create_db_engine
@@ -24,6 +25,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # 요청마다 쓰는 DB 엔진과 저장소 어댑터. 둘 다 만들 때 접속하지 않는다.
     app.state.engine = create_db_engine(settings.database_url)
     app.state.storage = create_storage(settings)
+    # AI 공급자. anthropic인데 ANTHROPIC_API_KEY가 없으면 여기서 실패해 앱이 시작되지 않는다.
+    app.state.ai_provider = create_provider(settings)
     # 문서 처리 전용 스레드 한도. 동기 엔드포인트가 쓰는 기본 스레드 풀과 따로 센다.
     app.state.processing_limiter = anyio.CapacityLimiter(settings.processing_concurrency)
     app.add_middleware(

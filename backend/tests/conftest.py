@@ -15,6 +15,8 @@ from sqlalchemy.engine import URL
 # app.main은 import 시점에 설정을 읽어 앱을 만든다. 개발자의 backend/.env나 셸 환경과
 # 무관하게 테스트가 돌도록 import 전에 테스트용 값을 넣는다(환경변수가 .env보다 우선한다).
 os.environ["SUPABASE_JWT_SECRET"] = "test-jwt-secret-at-least-32-bytes-long!!"
+# 테스트는 실제 AI 공급자를 부르지 않는다. 앱마다 결정론적 FakeProvider를 쓴다.
+os.environ["AI_PROVIDER"] = "fake"
 
 from app.config import Settings, get_settings  # noqa: E402
 from app.extraction import fetch  # noqa: E402

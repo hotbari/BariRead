@@ -299,3 +299,61 @@ class ReadingSession(Base):
             "ended_at IS NULL OR ended_at >= started_at", name="ck_reading_sessions_period"
         ),
     )
+
+
+class AIUsage(Base):
+    """AI 요청 한 번의 사용량(PRD 6.4 토큰 사용량 기록, 사용자별 일일 사용량 제한).
+
+    공급자를 부르기 전에 토큰 0으로 넣어 한도 자리를 잡고(app/services/ai.py), 호출이 끝나면 토큰을
+    채운다. 검증 실패 재시도까지 한 요청의 토큰을 합쳐 한 행에 둔다. 캐시 적중은 cache_hit=true,
+    토큰 0으로 남기며 일일 한도에 세지 않는다.
+    """
+
+    __tablename__ = "ai_usage"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    # word_analysis, sentence_analysis(app.ai.provider.AIKind)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    model: Mapped[str] = mapped_column(String(100), nullable=False)
+    input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    cache_hit: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+
+    __table_args__ = (
+        CheckConstraint("input_tokens >= 0 AND output_tokens >= 0", name="ck_ai_usage_tokens"),
+        # 오늘(UTC) 사용량: user_id로 거르고 created_at 범위로 센다.
+        Index("ix_ai_usage_user_id_created_at", "user_id", "created_at"),
+    )
+
+
+class AICache(Base):
+    """AI 결과 캐시(PRD 6.4 동일 입력은 캐시 활용). 사용자별이며 다른 사용자와 공유하지 않는다.
+
+    cache_key는 사용자·종류·모델·프롬프트 버전·목표 언어·선택 텍스트·문맥의 SHA-256이다.
+    문서를 지우면 그 문서에서 만든 캐시도 지워진다.
+    """
+
+    __tablename__ = "ai_cache"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    cache_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str] = mapped_column(String(100), nullable=False)
+    prompt_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    result: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+
+    __table_args__ = (
+        # 이 제약의 인덱스가 캐시 조회도 맡는다.
+        UniqueConstraint("user_id", "cache_key", name="uq_ai_cache_user_key"),
+    )

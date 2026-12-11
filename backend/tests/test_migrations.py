@@ -16,6 +16,7 @@ from app.models import Base
 from tests.postgres import (
     APP_TABLES,
     BACKEND_DIR,
+    INITIAL_TABLES,
     downgrade,
     fresh_database,
     libpq_dsn,
@@ -104,7 +105,7 @@ def test_table_migration_runs_without_any_supabase_objects(pg_server: URL) -> No
     # 0001(테이블)은 auth 스키마·역할이 전혀 없는 Postgres에서도 돈다.
     with fresh_database(pg_server, bootstrap=False) as db_url:
         upgrade(db_url, "0001")
-        assert public_tables(db_url) == APP_TABLES
+        assert public_tables(db_url) == INITIAL_TABLES
         downgrade(db_url)
         assert public_tables(db_url) == set()
 
@@ -167,6 +168,9 @@ def test_lookup_indexes_exist(pg_server: URL) -> None:
         "ix_annotations_segment_id",
         "ix_reading_sessions_user_id",
         "ix_reading_sessions_document_id",
+        "ix_ai_usage_user_id_created_at",
+        "uq_ai_cache_user_key",
+        "ix_ai_cache_document_id",
     }
     with fresh_database(pg_server) as db_url:
         upgrade(db_url)
@@ -199,6 +203,11 @@ def test_lookup_indexes_exist(pg_server: URL) -> None:
         (
             "INSERT INTO annotations (document_id, annotation_type) VALUES (%(doc)s, 'BOOKMARK')",
             "ck_annotations_annotation_type",
+        ),
+        (
+            "INSERT INTO ai_usage (user_id, kind, model, input_tokens, cache_hit) "
+            "VALUES (%(user)s, 'word_analysis', 'm', -1, false)",
+            "ck_ai_usage_tokens",
         ),
     ],
 )
