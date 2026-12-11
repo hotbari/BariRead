@@ -94,4 +94,23 @@ describe("apiFetch", () => {
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).status).toBe(401);
   });
+
+  it("실패 응답의 JSON 본문은 ApiError.body로, JSON이 아니면 undefined로 담는다", async () => {
+    getSession.mockResolvedValue({ data: { session: null } });
+    fetchMock.mockResolvedValueOnce(jsonResponse({ detail: "dup", document_id: "d1" }, 409));
+    fetchMock.mockResolvedValueOnce(new Response("oops", { status: 502 }));
+
+    const withBody = await apiFetch("/documents").catch((e: unknown) => e);
+    const withoutBody = await apiFetch("/documents").catch((e: unknown) => e);
+
+    expect((withBody as ApiError).body).toEqual({ detail: "dup", document_id: "d1" });
+    expect((withoutBody as ApiError).body).toBeUndefined();
+  });
+
+  it("204 응답은 본문 없이 undefined로 돌려준다", async () => {
+    getSession.mockResolvedValue({ data: { session: null } });
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+
+    await expect(apiFetch("/documents/d1", { method: "DELETE" })).resolves.toBeUndefined();
+  });
 });
