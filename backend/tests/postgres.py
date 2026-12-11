@@ -39,8 +39,9 @@ INITIAL_TABLES = {
     "annotations",
     "reading_sessions",
 }
-# AI 사용량과 캐시(0005, PRD 6.4)
-AI_TABLES = {"ai_usage", "ai_cache"}
+# AI 사용량과 캐시(0005, PRD 6.4), 전체 번역 작업(0006, PRD 2.4). 서버만 쓰고 클라이언트는 본인 행을
+# 읽기만 한다.
+AI_TABLES = {"ai_usage", "ai_cache", "full_translation_jobs"}
 APP_TABLES = INITIAL_TABLES | AI_TABLES
 
 # 일반 Postgres에 Supabase 대체물을 만드는 SQL. README 절차의 scripts/bootstrap_local_postgres.py와

@@ -70,6 +70,19 @@ class AITimeoutError(AIError):
     detail = "AI 응답이 늦어 중단했다. 잠시 뒤 다시 시도해 달라"
 
 
+class AIBusyError(AIError):
+    """동시 AI 호출 상한(프로세스 전체 또는 사용자별)이 차서 공급자를 부르지 않고 거절했다."""
+
+    status_code = 503
+    code = "AI_BUSY"
+    retryable = True
+    detail = "지금은 AI 요청이 많아 처리하지 못했다. 잠시 뒤 다시 시도해 달라"
+
+    def __init__(self, message: str, *, retry_after_seconds: int) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+
+
 class AIProviderError(AIError):
     """다시 시도해도 낫지 않는 공급자 오류(잘못된 키·모델·요청 등 서버 설정 문제)."""
 

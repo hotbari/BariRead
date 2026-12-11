@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
-from app.ai.errors import AIError, AIUnavailableError
+from app.ai.errors import AIError
 from app.schemas import AIDailyLimitDetail, AIErrorDetail, DuplicateDocument
 
 
@@ -84,8 +84,9 @@ def register_error_handlers(app: FastAPI) -> None:
         # 사용자에게는 종류별로 정해 둔 문장만 보낸다(공급자 원문 메시지를 내보내지 않는다).
         body = AIErrorDetail(detail=exc.detail, code=exc.code, retryable=exc.retryable)
         headers = {}
-        if isinstance(exc, AIUnavailableError) and exc.retry_after_seconds is not None:
-            headers["Retry-After"] = str(exc.retry_after_seconds)
+        # AI_UNAVAILABLE(공급자가 알려 줄 때)과 AI_BUSY가 Retry-After를 갖는다.
+        if (retry_after := getattr(exc, "retry_after_seconds", None)) is not None:
+            headers["Retry-After"] = str(retry_after)
         return JSONResponse(
             status_code=exc.status_code, content=jsonable_encoder(body), headers=headers
         )

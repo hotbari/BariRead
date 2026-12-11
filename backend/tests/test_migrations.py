@@ -171,6 +171,9 @@ def test_lookup_indexes_exist(pg_server: URL) -> None:
         "ix_ai_usage_user_id_created_at",
         "uq_ai_cache_user_key",
         "ix_ai_cache_document_id",
+        "uq_translations_user_cache_key",
+        "uq_full_translation_jobs_document",
+        "ix_full_translation_jobs_user_id",
     }
     with fresh_database(pg_server) as db_url:
         upgrade(db_url)
@@ -208,6 +211,16 @@ def test_lookup_indexes_exist(pg_server: URL) -> None:
             "INSERT INTO ai_usage (user_id, kind, model, input_tokens, cache_hit) "
             "VALUES (%(user)s, 'word_analysis', 'm', -1, false)",
             "ck_ai_usage_tokens",
+        ),
+        (
+            "INSERT INTO document_segments (document_id, segment_index, original_text, "
+            "translation_status) VALUES (%(doc)s, 0, 't', 'SKIPPED')",
+            "ck_document_segments_translation_status",
+        ),
+        (
+            "INSERT INTO full_translation_jobs (user_id, document_id, target_language, status) "
+            "VALUES (%(user)s, %(doc)s, 'ko', 'DONE')",
+            "ck_full_translation_jobs_status",
         ),
     ],
 )

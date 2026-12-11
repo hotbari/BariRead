@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pydantic import BaseModel
 
 from app.ai.errors import AIError
-from app.ai.prompts import SentenceAnalysis, WordAnalysis
+from app.ai.prompts import SentenceAnalysis, TranslationOutput, WordAnalysis
 from app.ai.provider import AIRequest, AIResult, TokenUsage, parse_output
 
 FAKE_MODEL = "fake"
@@ -52,10 +52,18 @@ def _sentence(tag: str) -> dict[str, object]:
     }
 
 
+def _translation(tag: str) -> dict[str, object]:
+    return {
+        "translation": f"가짜 번역 {tag}",
+        "terms": [{"term": f"term-{tag}", "translation": "가짜 용어", "explanation": "가짜 설명"}],
+    }
+
+
 # 출력 스키마별 가짜 응답. 새 호출 종류를 더하면 여기에도 하나 더한다.
 RESPONSES: dict[type[BaseModel], Callable[[str], dict[str, object]]] = {
     WordAnalysis: _word,
     SentenceAnalysis: _sentence,
+    TranslationOutput: _translation,
 }
 
 

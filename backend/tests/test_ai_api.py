@@ -19,6 +19,7 @@ from app.ai.errors import (
     AIUnavailableError,
 )
 from app.ai.fake import FakeProvider
+from app.ai.gate import AIGate
 from app.ai.provider import AIRequest, AIResult, TokenUsage
 from app.errors import AIDailyLimitError
 from app.services import ai as service
@@ -392,12 +393,52 @@ def test_failed_call_with_usage_is_recorded(api: Api, alice: uuid.UUID) -> None:
     assert usage_rows(api, alice) == [("word_analysis", "fake", 30, 2, False)]
 
 
-def test_failed_call_without_usage_is_not_counted(api: Api, alice: uuid.UUID) -> None:
+def no_response_flags(api: Api, user_id: uuid.UUID) -> list[bool]:
+    with psycopg.connect(api.dsn) as conn:
+        rows = conn.execute(
+            "SELECT no_response FROM ai_usage WHERE user_id = %s ORDER BY created_at", (user_id,)
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+def test_failed_call_without_usage_is_recorded_within_allowance(api: Api, alice: uuid.UUID) -> None:
     document_id, segments = make_document(api, alice)
     provider(api).queue(AITimeoutError("slow"))
     body = selection(document_id, segments[1], PARAGRAPHS[1], "swollen")
     api.client.post(WORD, headers=user_headers(alice), json=body)
-    assert usage_rows(api, alice) == []
+    # 공급자가 처리했을 수 있으므로 남기되, 하루 허용분 안이라 한도에는 세지 않는다.
+    assert usage_rows(api, alice) == [("word_analysis", "fake", 0, 0, False)]
+    assert no_response_flags(api, alice) == [True]
+    assert api.client.get(USAGE, headers=user_headers(alice)).json()["request_count"] == 0
+
+
+@pytest.mark.parametrize(
+    "error",
+    [AITimeoutError("slow"), AIUnavailableError("down"), AIProviderError("bad key")],
+    ids=["timeout", "unavailable", "provider-error"],
+)
+def test_failures_without_usage_beyond_allowance_count_toward_limit(
+    make_api: Callable[..., Api], alice: uuid.UUID, error: Exception
+) -> None:
+    # 리뷰 지적 회귀 테스트: 토큰을 돌려받지 못한 실패를 세지 않으면, 공급자가 처리·청구했을 수 있는
+    # 요청을 한도와 상관없이 끝없이 반복할 수 있다. 허용분(1)을 넘는 실패는 한도(2)에 센다.
+    api = make_api(ai_daily_request_limit=2, ai_daily_no_response_allowance=1)
+    document_id, segments = make_document(api, alice)
+    headers = user_headers(alice)
+    body = selection(document_id, segments[1], PARAGRAPHS[1], "swollen")
+    provider(api).queue(error, error)
+    for _ in range(2):
+        assert api.client.post(WORD, headers=headers, json=body).status_code >= 500
+    usage = api.client.get(USAGE, headers=headers).json()
+    assert (usage["request_count"], usage["remaining"]) == (1, 1)
+
+    assert api.client.post(WORD, headers=headers, json=body).status_code == 200
+    # 실패 한 번(허용분 초과)과 성공 한 번으로 한도를 다 썼다.
+    response = api.client.post(
+        WORD, headers=headers, json=selection(document_id, segments[1], PARAGRAPHS[1], "river")
+    )
+    assert response.status_code == 429
+    assert len(provider(api).calls) == 3
 
 
 def test_invalid_response_is_retried_once(api: Api, alice: uuid.UUID) -> None:
@@ -530,6 +571,8 @@ def test_concurrent_requests_do_not_exceed_limit(api: Api, alice: uuid.UUID) -> 
                 service.analyze(
                     session,
                     slow,
+                    # 이 테스트는 한도만 본다. 동시 호출 상한은 걸리지 않게 넉넉히 둔다.
+                    AIGate(len(words), len(words)),
                     user_id=alice,
                     kind="word_analysis",
                     selection=service.Selection(
@@ -542,6 +585,7 @@ def test_concurrent_requests_do_not_exceed_limit(api: Api, alice: uuid.UUID) -> 
                     ),
                     effort="low",
                     daily_limit=3,
+                    no_response_allowance=0,
                 )
                 outcomes.append("ok")
             except AIDailyLimitError:
@@ -556,3 +600,86 @@ def test_concurrent_requests_do_not_exceed_limit(api: Api, alice: uuid.UUID) -> 
     assert sorted(outcomes) == ["limited"] * 5 + ["ok"] * 3
     assert len(slow.calls) == 3
     assert len(usage_rows(api, alice)) == 3
+
+
+class BlockingProvider(FakeProvider):
+    """release가 설정될 때까지 응답을 붙잡는다. 붙잡힌 호출 수를 started로 센다."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = threading.Event()
+        self.started = 0
+
+    def generate(self, request: AIRequest) -> AIResult:
+        with self._lock:
+            self.started += 1
+        # 상한이 없으면 이 대기가 끝날 때까지 요청이 쌓인다(테스트가 멈추지 않게 시간 제한을 둔다).
+        self.release.wait(timeout=5)
+        return super().generate(request)
+
+
+def wait_until(condition: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + 5
+    while not condition():
+        assert time.monotonic() < deadline, "조건이 만족되지 않았다"
+        time.sleep(0.01)
+
+
+def test_concurrent_ai_calls_over_cap_are_rejected_with_ai_busy(
+    make_api: Callable[..., Api], alice: uuid.UUID, bob: uuid.UUID
+) -> None:
+    # 리뷰 지적 회귀 테스트: 동시 AI 호출 상한이 없으면 느린 공급자 앞에 요청이 쌓여 스레드 풀이
+    # 고갈된다. 상한을 넘는 요청은 기다리지 않고 503 AI_BUSY로 바로 거절한다.
+    api = make_api(ai_max_concurrent_calls=3, ai_max_concurrent_calls_per_user=2)
+    blocking = BlockingProvider()
+    api.app.state.ai_provider = blocking
+    alice_doc, alice_segments = make_document(api, alice)
+    bob_doc, bob_segments = make_document(api, bob)
+    carol = uuid.uuid4()
+    carol_doc, carol_segments = make_document(api, carol)
+    statuses: list[int] = []
+
+    def post(user: uuid.UUID, document_id: str, segment_id: str, word: str) -> None:
+        body = selection(document_id, segment_id, PARAGRAPHS[1], word)
+        response = api.client.post(WORD, headers=user_headers(user), json=body)
+        statuses.append(response.status_code)
+
+    held = [
+        threading.Thread(target=post, args=(alice, alice_doc, alice_segments[1], word))
+        for word in ("river", "swollen")
+    ]
+    for thread in held:
+        thread.start()
+    wait_until(lambda: blocking.started == 2)
+
+    # alice의 사용자별 상한(2)이 찼다.
+    started = time.monotonic()
+    busy = api.client.post(
+        WORD,
+        headers=user_headers(alice),
+        json=selection(alice_doc, alice_segments[1], PARAGRAPHS[1], "morning"),
+    )
+    assert time.monotonic() - started < 2, "자리를 기다리지 않고 바로 거절해야 한다"
+    assert busy.status_code == 503
+    assert (busy.json()["code"], busy.json()["retryable"]) == ("AI_BUSY", True)
+    assert int(busy.headers["retry-after"]) > 0
+
+    # 다른 사용자는 전체 상한(3) 안에서 부를 수 있다.
+    held.append(threading.Thread(target=post, args=(bob, bob_doc, bob_segments[1], "river")))
+    held[-1].start()
+    wait_until(lambda: blocking.started == 3)
+    # 전체 상한이 찼으므로 또 다른 사용자도 거절한다.
+    carol_body = selection(carol_doc, carol_segments[1], PARAGRAPHS[1], "river")
+    response = api.client.post(WORD, headers=user_headers(carol), json=carol_body)
+    assert response.status_code == 503 and response.json()["code"] == "AI_BUSY"
+
+    blocking.release.set()
+    for thread in held:
+        thread.join()
+    assert statuses == [200, 200, 200]
+    assert blocking.started == 3
+    # 거절한 요청은 공급자를 부르지 않았고 한도에도 세지 않았다.
+    assert len(usage_rows(api, alice)) == 2
+    assert usage_rows(api, carol) == []
+    # 자리가 비면 다시 부를 수 있다.
+    assert api.client.post(WORD, headers=user_headers(carol), json=carol_body).status_code == 200

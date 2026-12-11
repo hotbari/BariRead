@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.ai import create_provider
+from app.ai.gate import AIGate
 from app.api.router import api_router
 from app.config import Settings, get_settings
 from app.db import create_db_engine
@@ -27,8 +28,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.storage = create_storage(settings)
     # AI 공급자. anthropic인데 ANTHROPIC_API_KEY가 없으면 여기서 실패해 앱이 시작되지 않는다.
     app.state.ai_provider = create_provider(settings)
+    # 프로세스 전체·사용자별 동시 AI 호출 상한(넘으면 503 AI_BUSY)
+    app.state.ai_gate = AIGate(
+        settings.ai_max_concurrent_calls, settings.ai_max_concurrent_calls_per_user
+    )
     # 문서 처리 전용 스레드 한도. 동기 엔드포인트가 쓰는 기본 스레드 풀과 따로 센다.
     app.state.processing_limiter = anyio.CapacityLimiter(settings.processing_concurrency)
+    # 전체 번역 작업 전용 스레드 한도(FULL_TRANSLATION_MAX_JOBS). 나머지 작업은 차례를 기다린다.
+    app.state.translation_limiter = anyio.CapacityLimiter(settings.full_translation_max_jobs)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,

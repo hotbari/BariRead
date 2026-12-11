@@ -2,13 +2,25 @@
 
 from app.ai.prompts.common import PromptSpec, build_request
 from app.ai.prompts.sentence import SENTENCE_PROMPT, SentenceAnalysis
+from app.ai.prompts.translation import (
+    PARAGRAPH_TRANSLATION_PROMPT,
+    TRANSLATION_PROMPT,
+    TermNote,
+    TranslationOutput,
+    build_translation_request,
+)
 from app.ai.prompts.word import WORD_PROMPT, WordAnalysis
 
 __all__ = [
+    "PARAGRAPH_TRANSLATION_PROMPT",
     "SENTENCE_PROMPT",
+    "TRANSLATION_PROMPT",
     "WORD_PROMPT",
     "PromptSpec",
     "SentenceAnalysis",
+    "TermNote",
+    "TranslationOutput",
     "WordAnalysis",
     "build_request",
+    "build_translation_request",
 ]

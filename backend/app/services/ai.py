@@ -6,11 +6,16 @@
 2. 세그먼트와 앞뒤 세그먼트로 문맥을 만들고(app/ai/context.py) 프롬프트를 만든다.
 3. 캐시 키(사용자·종류·모델·effort·프롬프트 버전·목표 언어·선택 텍스트·문맥의 해시)로 캐시를 찾는다.
    있으면 공급자를 부르지 않고 돌려주며 cache_hit 행만 남긴다(한도·토큰에 세지 않는다).
-4. 사용자 행을 잠그고 오늘(UTC) 요청 수를 세어 한도를 넘으면 429, 아니면 사용량 행(토큰 0)을
+4. 동시 호출 자리(app/ai/gate.py)를 잡는다. 프로세스 전체나 그 사용자의 상한이 차 있으면 503
+   AI_BUSY로 바로 거절한다(한도에 세지 않는다).
+5. 사용자 행을 잠그고 오늘(UTC) 요청 수를 세어 한도를 넘으면 429, 아니면 사용량 행(토큰 0)을
    넣고 커밋한다. 같은 사용자의 동시 요청은 잠금에서 차례로 세므로 한도를 넘지 않는다.
-5. 트랜잭션 밖에서 공급자를 부른다(검증 실패면 한 번 더). 성공하면 토큰을 채우고 캐시에 넣는다.
-   실패하면 공급자가 돌려준 토큰이 있으면 채우고(한도에 센다), 없으면(연결 실패·시간 초과 등)
-   사용량 행을 지운다(한도에 세지 않는다).
+6. 트랜잭션 밖에서 공급자를 부른다(검증 실패면 한 번 더). 성공하면 토큰을 채우고 캐시에 넣는다.
+   실패하면 공급자가 돌려준 토큰이 있으면 채운다(한도에 센다). 없으면(연결 실패·5xx·시간 초과)
+   no_response로 표시한다. 공급자가 처리·청구했을 수 있으므로 하루 허용분
+   (no_response_allowance)을 넘는 만큼은 한도에 센다.
+
+번역(app/services/translation.py, app/services/full_translation.py)도 4~6을 generate로 함께 쓴다.
 
 모든 조회는 인증된 사용자의 user_id로 직접 거른다(RLS에 기대지 않는다, backend/README.md).
 """
@@ -22,12 +27,13 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
 from pydantic import BaseModel
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.ai.context import AnalysisContext, build_context
 from app.ai.errors import AIError, AIInvalidResponseError
+from app.ai.gate import AIGate
 from app.ai.prompts import SENTENCE_PROMPT, WORD_PROMPT, PromptSpec, build_request
 from app.ai.provider import AIKind, AIProvider, AIRequest, TokenUsage
 from app.errors import AIDailyLimitError, ConflictError, FieldValueError, NotFoundError
@@ -83,7 +89,7 @@ def _neighbor_text(session: Session, document_id: uuid.UUID, index: int) -> str 
     )
 
 
-def _selection_context(
+def selection_context(
     session: Session, user_id: uuid.UUID, kind: AIKind, selection: Selection
 ) -> tuple[str, AnalysisContext]:
     """검증한 선택 텍스트(앞뒤 공백 제거)와 서버가 만든 문맥."""
@@ -154,24 +160,32 @@ def cache_key(
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _today_request_count(session: Session, user_id: uuid.UUID, since: datetime) -> int:
-    return session.scalar(
-        select(func.count()).where(
-            AIUsage.user_id == user_id,
-            AIUsage.cache_hit.is_(False),
-            AIUsage.created_at >= since,
-        )
-    )
+def _counted_requests(
+    session: Session, user_id: uuid.UUID, since: datetime, no_response_allowance: int
+) -> int:
+    """since 이후 한도에 세는 요청 수. 응답 없는 실패는 허용분을 넘는 만큼만 센다."""
+    answered, no_response = session.execute(
+        select(
+            func.count().filter(AIUsage.cache_hit.is_(False), AIUsage.no_response.is_(False)),
+            func.count().filter(AIUsage.no_response.is_(True)),
+        ).where(AIUsage.user_id == user_id, AIUsage.created_at >= since)
+    ).one()
+    return answered + max(0, no_response - no_response_allowance)
 
 
 def _reserve_request(
-    session: Session, user_id: uuid.UUID, kind: AIKind, model: str, daily_limit: int
+    session: Session,
+    user_id: uuid.UUID,
+    kind: AIKind,
+    model: str,
+    daily_limit: int,
+    no_response_allowance: int,
 ) -> uuid.UUID:
     """한도 안이면 토큰 0인 사용량 행을 넣고 커밋해 id를 돌려준다. 넘으면 AIDailyLimitError."""
     # 같은 사용자의 동시 요청이 함께 세어 한도를 넘지 않도록 커밋까지 사용자 행을 잠근다.
     session.execute(select(User.id).where(User.id == user_id).with_for_update())
     start, resets_at = _utc_today()
-    if _today_request_count(session, user_id, start) >= daily_limit:
+    if _counted_requests(session, user_id, start, no_response_allowance) >= daily_limit:
         session.rollback()
         raise AIDailyLimitError(resets_at)
     usage = AIUsage(user_id=user_id, kind=kind, model=model, cache_hit=False)
@@ -205,8 +219,9 @@ def _call_provider(provider: AIProvider, request: AIRequest) -> tuple[BaseModel,
 def _record_failure(session: Session, usage_id: uuid.UUID, usage: TokenUsage | None) -> None:
     session.rollback()
     if usage is None or usage == TokenUsage():
-        # 공급자가 토큰을 쓰지 않은 실패(연결 실패·시간 초과 등)는 기록하지도 한도에 세지도 않는다.
-        session.execute(delete(AIUsage).where(AIUsage.id == usage_id))
+        # 토큰을 돌려받지 못한 실패(연결 실패·5xx·시간 초과 등). 공급자가 처리했을 수 있으므로
+        # 지우지 않고 표시해, 하루 허용분을 넘으면 한도에 센다(_counted_requests).
+        session.execute(update(AIUsage).where(AIUsage.id == usage_id).values(no_response=True))
     else:
         session.execute(
             update(AIUsage)
@@ -216,40 +231,77 @@ def _record_failure(session: Session, usage_id: uuid.UUID, usage: TokenUsage | N
     session.commit()
 
 
+def record_cache_hit(session: Session, user_id: uuid.UUID, kind: AIKind, model: str) -> None:
+    """캐시 적중을 사용량에 남긴다(토큰 0, 한도에 세지 않는다)."""
+    session.add(AIUsage(user_id=user_id, kind=kind, model=model, cache_hit=True))
+    session.commit()
+
+
+def generate(
+    session: Session,
+    provider: AIProvider,
+    gate: AIGate,
+    *,
+    user_id: uuid.UUID,
+    request: AIRequest,
+    daily_limit: int,
+    no_response_allowance: int,
+    wait_seconds: float = 0,
+) -> BaseModel:
+    """동시 호출 자리와 일일 한도 안에서 공급자를 부르고 사용량을 기록(커밋)한다.
+
+    자리가 wait_seconds 안에 나지 않으면 AIBusyError, 한도를 넘으면 AIDailyLimitError, 공급자
+    실패는 AIError다. 캐시 확인과 결과 저장은 부르는 쪽이 한다.
+    """
+    with gate.slot(user_id, wait_seconds=wait_seconds):
+        usage_id = _reserve_request(
+            session, user_id, request.kind, provider.model, daily_limit, no_response_allowance
+        )
+        try:
+            output, spent = _call_provider(provider, request)
+        except Exception as exc:
+            _record_failure(session, usage_id, exc.usage if isinstance(exc, AIError) else None)
+            raise
+    session.execute(
+        update(AIUsage)
+        .where(AIUsage.id == usage_id)
+        .values(input_tokens=spent.input_tokens, output_tokens=spent.output_tokens)
+    )
+    session.commit()
+    return output
+
+
 def analyze(
     session: Session,
     provider: AIProvider,
+    gate: AIGate,
     *,
     user_id: uuid.UUID,
     kind: AIKind,
     selection: Selection,
     effort: str,
     daily_limit: int,
+    no_response_allowance: int,
 ) -> Analysis:
     spec = PROMPTS[kind]
-    text, context = _selection_context(session, user_id, kind, selection)
+    text, context = selection_context(session, user_id, kind, selection)
     key = cache_key(user_id, provider.model, effort, spec, selection.target_language, text, context)
 
     cached = session.scalar(
         select(AICache.result).where(AICache.user_id == user_id, AICache.cache_key == key)
     )
     if cached is not None:
-        session.add(AIUsage(user_id=user_id, kind=kind, model=provider.model, cache_hit=True))
-        session.commit()
+        record_cache_hit(session, user_id, kind, provider.model)
         return Analysis(spec.output_schema.model_validate(cached), context, True, provider.model)
 
-    usage_id = _reserve_request(session, user_id, kind, provider.model, daily_limit)
-    request = build_request(spec, context, text, selection.target_language)
-    try:
-        output, spent = _call_provider(provider, request)
-    except Exception as exc:
-        _record_failure(session, usage_id, exc.usage if isinstance(exc, AIError) else None)
-        raise
-
-    session.execute(
-        update(AIUsage)
-        .where(AIUsage.id == usage_id)
-        .values(input_tokens=spent.input_tokens, output_tokens=spent.output_tokens)
+    output = generate(
+        session,
+        provider,
+        gate,
+        user_id=user_id,
+        request=build_request(spec, context, text, selection.target_language),
+        daily_limit=daily_limit,
+        no_response_allowance=no_response_allowance,
     )
     # 같은 입력의 동시 요청이 먼저 넣었으면 그 결과를 둔다.
     session.execute(
@@ -269,15 +321,14 @@ def analyze(
     return Analysis(output, context, False, provider.model)
 
 
-def get_daily_usage(session: Session, user_id: uuid.UUID) -> DailyUsage:
+def get_daily_usage(session: Session, user_id: uuid.UUID, no_response_allowance: int) -> DailyUsage:
     start, resets_at = _utc_today()
-    is_call = AIUsage.cache_hit.is_(False)
     row = session.execute(
         select(
-            func.count().filter(is_call),
             func.count().filter(AIUsage.cache_hit.is_(True)),
             func.coalesce(func.sum(AIUsage.input_tokens), 0),
             func.coalesce(func.sum(AIUsage.output_tokens), 0),
         ).where(AIUsage.user_id == user_id, AIUsage.created_at >= start)
     ).one()
-    return DailyUsage(start.date(), *row, resets_at=resets_at)
+    request_count = _counted_requests(session, user_id, start, no_response_allowance)
+    return DailyUsage(start.date(), request_count, *row, resets_at=resets_at)

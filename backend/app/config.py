@@ -53,8 +53,26 @@ class Settings(BaseSettings):
     # 선택 텍스트 최대 글자 수. 넘으면 413
     ai_word_max_chars: int = Field(default=64, gt=0)
     ai_sentence_max_chars: int = Field(default=1000, gt=0)
+    # 선택 영역 번역의 선택 텍스트 최대 글자 수. 넘으면 413
+    ai_translation_max_chars: int = Field(default=2000, gt=0)
+    # 전체 번역에서 문단(세그먼트) 하나의 최대 글자 수. 넘는 문단은 AI에 보내지 않고 실패로 둔다.
+    ai_paragraph_max_chars: int = Field(default=4000, gt=0)
     # 사용자 한 명이 UTC 하루에 할 수 있는 AI 호출(캐시 적중 제외) 수. 넘으면 429
     ai_daily_request_limit: int = Field(default=200, gt=0)
+    # 공급자가 토큰을 돌려주지 않은 실패(연결 실패·5xx·시간 초과)를 하루 이만큼까지는 한도에 세지
+    # 않는다. 넘는 실패는 한도에 센다.
+    ai_daily_no_response_allowance: int = Field(default=20, ge=0)
+    # 한 프로세스에서 동시에 진행하는 AI 호출 수(전체, 사용자별). 넘으면 503 AI_BUSY
+    ai_max_concurrent_calls: int = Field(default=16, gt=0)
+    ai_max_concurrent_calls_per_user: int = Field(default=4, gt=0)
+
+    # 전체 번역: 문서 하나에서 동시에 번역하는 문단 수
+    full_translation_concurrency: int = Field(default=2, gt=0)
+    # 한 프로세스에서 동시에 도는 전체 번역 작업 수. 나머지는 차례를 기다린다.
+    full_translation_max_jobs: int = Field(default=2, gt=0)
+    # 진행 기록(heartbeat)이 이 시간(초) 넘게 없는 RUNNING 작업은 멈춘 것으로 보고 재요청을 받는다.
+    # 문단 하나의 최악 처리 시간(호출 자리 대기 60초 + AI_TIMEOUT_SECONDS의 네 배)보다 길게 둔다.
+    full_translation_stale_seconds: int = Field(default=300, gt=0)
 
     @field_validator("database_url")
     @classmethod
