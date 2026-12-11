@@ -239,6 +239,36 @@ describe("문서 등록", () => {
   });
 });
 
+describe("공백 없는 긴 제목", () => {
+  const longTitle = "a_very_long_file_name_without_any_spaces_".repeat(3) + ".pdf";
+
+  it("삭제 확인 문구는 어디서든 줄바꿈되도록 overflow-wrap을 지정한다(좁은 화면 가로 스크롤 방지)", async () => {
+    api.listDocuments.mockResolvedValue([doc({ title: longTitle })]);
+    const user = userEvent.setup();
+    render(<DocumentsView />);
+    await screen.findByRole("link", { name: longTitle });
+
+    await user.click(screen.getByRole("button", { name: "삭제" }));
+
+    const confirm = screen.getByText(/문서를 삭제할까요/);
+    expect(confirm.textContent).toContain(longTitle);
+    expect(confirm.className).toContain("[overflow-wrap:anywhere]");
+  });
+
+  it("등록 완료 안내도 overflow-wrap을 지정한다", async () => {
+    api.createPdfDocument.mockResolvedValue(doc({ id: "d8", title: longTitle }));
+    const user = userEvent.setup();
+    render(<DocumentsView />);
+
+    await user.upload(screen.getByLabelText("PDF 파일"), pdfFile());
+    await user.click(screen.getByRole("button", { name: "등록" }));
+
+    const notice = await screen.findByRole("status");
+    expect(notice.textContent).toContain(longTitle);
+    expect(notice.className).toContain("[overflow-wrap:anywhere]");
+  });
+});
+
 describe("삭제와 제목 수정", () => {
   it("삭제는 확인 단계를 거치며, 취소하면 요청하지 않는다", async () => {
     api.listDocuments.mockResolvedValue([doc()]);

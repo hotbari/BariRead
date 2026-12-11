@@ -8,7 +8,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { createPdfDocument, createWebDocument, type DocumentRead } from "@/lib/api/documents";
 import { describeCreateError, type CreateErrorInfo } from "@/lib/document-display";
-import { cn } from "@/lib/utils";
 
 type Mode = "pdf" | "web";
 
@@ -138,7 +137,7 @@ export function DocumentCreateForm({ onCreated }: { onCreated: (document: Docume
           </p>
         )}
         {notice && (
-          <p role="status" className={cn("text-sm text-foreground")}>
+          <p role="status" className="text-sm text-foreground [overflow-wrap:anywhere]">
             {notice}
           </p>
         )}

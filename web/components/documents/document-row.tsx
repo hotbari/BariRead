@@ -111,7 +111,7 @@ export function DocumentRow({
 
       {mode === "confirm-delete" ? (
         <div className="flex flex-col gap-2 rounded-lg bg-muted p-3 sm:flex-row sm:items-center">
-          <p className="text-sm sm:flex-1">
+          <p className="text-sm [overflow-wrap:anywhere] sm:flex-1">
             &quot;{document.title}&quot; 문서를 삭제할까요? 저장한 독서 기록도 함께 삭제되며 되돌릴 수 없습니다.
           </p>
           <div className="flex gap-2">
