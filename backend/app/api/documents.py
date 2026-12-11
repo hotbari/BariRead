@@ -2,12 +2,22 @@ import uuid
 from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile
+from starlette.types import Message
 
 from app.api.common import NOT_FOUND, ErrorDetail, get_storage
 from app.auth import CurrentUser, get_current_user
@@ -25,6 +35,7 @@ from app.schemas import (
     Title,
 )
 from app.services import documents as service
+from app.services import processing
 from app.services.reading_sessions import get_last_position
 from app.storage import Storage
 
@@ -32,6 +43,9 @@ router = APIRouter(prefix="/documents", tags=["documents"])
 
 PDF_SIGNATURE = b"%PDF-"
 UPLOAD_CHUNK_SIZE = 1024 * 1024
+# multipart 본문에서 파일 말고 들어가는 것(경계 문자열, 파트 헤더, title·author)에 허용하는
+# 바이트 수. 요청 본문 전체는 MAX_UPLOAD_BYTES + 이 값까지만 받는다.
+MULTIPART_OVERHEAD_BYTES = 64 * 1024
 
 
 @dataclass
@@ -52,19 +66,49 @@ def _validation_error(exc: ValidationError) -> RequestValidationError:
     return RequestValidationError([{**e, "loc": ("body", *e["loc"])} for e in errors])
 
 
+def _too_large(max_bytes: int) -> HTTPException:
+    return HTTPException(
+        status.HTTP_413_CONTENT_TOO_LARGE, f"파일이 너무 크다(최대 {max_bytes}바이트)"
+    )
+
+
+def _limit_body(request: Request, max_bytes: int) -> Request:
+    """요청 본문을 max_bytes + MULTIPART_OVERHEAD_BYTES까지만 받는 Request.
+
+    Content-Length가 그보다 크면 본문을 읽기 전에, Content-Length가 없거나(chunked) 거짓이면
+    받은 바이트가 그보다 커지는 순간 413으로 멈춘다. multipart 파서가 디스크·메모리에 쌓는 양도
+    그만큼이다.
+    """
+    max_body = max_bytes + MULTIPART_OVERHEAD_BYTES
+    content_length = request.headers.get("content-length", "")
+    if content_length.isdigit() and int(content_length) > max_body:
+        raise _too_large(max_bytes)
+    receive = request.receive
+    received = 0
+
+    async def limited_receive() -> Message:
+        nonlocal received
+        message = await receive()
+        if message["type"] == "http.request":
+            received += len(message.get("body", b""))
+            if received > max_body:
+                raise _too_large(max_bytes)
+        return message
+
+    return Request(request.scope, limited_receive)
+
+
 async def _read_limited(file: UploadFile, max_bytes: int) -> bytes:
     data = bytearray()
     while chunk := await file.read(UPLOAD_CHUNK_SIZE):
         data += chunk
         if len(data) > max_bytes:
-            raise HTTPException(
-                status.HTTP_413_CONTENT_TOO_LARGE,
-                f"파일이 너무 크다(최대 {max_bytes}바이트)",
-            )
+            raise _too_large(max_bytes)
     return bytes(data)
 
 
 async def _read_pdf_upload(request: Request, max_bytes: int) -> PdfUpload:
+    request = _limit_body(request, max_bytes)
     async with request.form(max_files=1, max_fields=10) as form:
         file = form.get("file")
         if not isinstance(file, UploadFile):
@@ -110,7 +154,8 @@ async def read_document_input(
 def _default_pdf_title(filename: str | None) -> str | None:
     if not filename:
         return None
-    stem = filename.rsplit("/", 1)[-1]
+    # NUL 문자는 저장할 수 없으므로 뺀다.
+    stem = filename.replace("\x00", "").rsplit("/", 1)[-1]
     if stem.lower().endswith(".pdf"):
         stem = stem[:-4]
     return stem.strip() or None
@@ -162,14 +207,18 @@ CREATE_REQUEST_BODY = {
     },
 )
 def create_document(
+    request: Request,
+    background_tasks: BackgroundTasks,
     user: Annotated[CurrentUser, Depends(get_current_user)],
     payload: Annotated[PdfUpload | DocumentUrlCreate, Depends(read_document_input)],
     session: Annotated[Session, Depends(get_session)],
     storage: Annotated[Storage, Depends(get_storage)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> DocumentRead:
     """PDF 파일(multipart/form-data) 또는 웹 URL(application/json)로 문서를 등록한다.
 
-    등록 직후 status는 UPLOADED다. 같은 사용자가 같은 파일(SHA-256)이나 같은 정규화 URL을 다시
+    등록 직후 status는 UPLOADED이며, 응답을 보낸 뒤 백그라운드에서 본문 추출을 시작한다
+    (PROCESSING → READY 또는 FAILED). 같은 사용자가 같은 파일(SHA-256)이나 같은 정규화 URL을 다시
     등록하면 409와 기존 문서 id를 돌려준다.
     """
     if isinstance(payload, PdfUpload):
@@ -179,13 +228,18 @@ def create_document(
             user_id=user.id,
             data=payload.data,
             title=payload.title or _default_pdf_title(payload.filename),
+            title_is_default=payload.title is None,
             author=payload.author,
         )
     else:
         document = service.register_url_document(
             session, user_id=user.id, url=payload.url, title=payload.title, author=payload.author
         )
-    return DocumentRead.model_validate(document)
+    response = DocumentRead.model_validate(document)
+    background_tasks.add_task(
+        processing.process_document, request.app.state.engine, storage, settings, document.id
+    )
+    return response
 
 
 @router.get("")
@@ -229,6 +283,46 @@ def delete_document(
     """문서와 관련 데이터(세그먼트, 독서 세션 등), 저장된 원본 파일을 지운다."""
     service.delete_document(session, storage, user.id, document_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{document_id}/process",
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={
+        **NOT_FOUND,
+        409: {"model": ErrorDetail, "description": "이미 처리 중(PROCESSING)인 문서"},
+    },
+)
+def reprocess_document(
+    document_id: uuid.UUID,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    session: Annotated[Session, Depends(get_session)],
+    storage: Annotated[Storage, Depends(get_storage)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> DocumentRead:
+    """문서를 다시 처리한다. 상태를 PROCESSING으로 바꿔 돌려주고 백그라운드에서 추출한다.
+
+    처리가 성공하면 기존 세그먼트·본문을 새 결과로 바꾸고(READY), 실패하면 지운다(FAILED).
+    이미 PROCESSING이면 409다. 단 PROCESSING이 된 지 PROCESSING_STALE_SECONDS(기본 900초)가
+    지났으면 멈춘 처리(서버 재시작 등)로 보고 다시 처리한다.
+    """
+    claim = processing.claim_document(
+        session,
+        document_id,
+        stale_after_seconds=settings.processing_stale_seconds,
+        user_id=user.id,
+    )
+    if claim is None:
+        service.get_owned_document(session, user.id, document_id)  # 없거나 남의 문서면 404
+        raise HTTPException(status.HTTP_409_CONFLICT, "이미 처리 중인 문서다")
+    document = service.get_owned_document(session, user.id, document_id)
+    response = DocumentRead.model_validate(document)
+    background_tasks.add_task(
+        processing.run_claimed, request.app.state.engine, storage, settings, claim
+    )
+    return response
 
 
 @router.get("/{document_id}/segments", responses=NOT_FOUND)

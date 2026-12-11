@@ -1,11 +1,12 @@
 """API 요청·응답 모델. backend/openapi.json 스냅샷의 스키마가 이 정의에서 나온다."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     ConfigDict,
@@ -15,8 +16,42 @@ from pydantic import (
     model_validator,
 )
 
-Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
-Author = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+from app.extraction import FailureCode
+
+NUL_MESSAGE = "NUL 문자(\\u0000)는 쓸 수 없다"
+
+
+def reject_nul(value: str) -> str:
+    # Postgres text·jsonb는 NUL 문자를 저장하지 못한다(저장 시 500 대신 422로 막는다).
+    if "\x00" in value:
+        raise ValueError(NUL_MESSAGE)
+    return value
+
+
+def reject_nul_in_json(value: Any) -> Any:
+    """JSON 값 안의 모든 문자열(객체 키 포함)에서 NUL 문자를 거부한다."""
+    if isinstance(value, str):
+        reject_nul(value)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            reject_nul(key)
+            reject_nul_in_json(item)
+    elif isinstance(value, list):
+        for item in value:
+            reject_nul_in_json(item)
+    return value
+
+
+Title = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=500),
+    AfterValidator(reject_nul),
+]
+Author = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=500),
+    AfterValidator(reject_nul),
+]
 
 DEFAULT_PORTS = {"http": 80, "https": 443}
 # 정규화한 URL의 최대 바이트 수. (user_id, source_url) UNIQUE 인덱스 항목 크기 제한 안에 둔다.
@@ -29,6 +64,7 @@ def normalize_url(raw: str) -> str:
     스킴·호스트를 소문자로, 기본 포트(80, 443)와 fragment(#...)를 빼고, 빈 경로는 `/`로 둔다.
     경로와 쿼리는 그대로 둔다. http·https가 아니거나 호스트가 없으면 ValueError.
     """
+    reject_nul(raw)
     parts = urlsplit(raw.strip())
     scheme = parts.scheme.lower()
     if scheme not in DEFAULT_PORTS:
@@ -72,6 +108,15 @@ class DocumentRead(BaseModel):
     source_language: str | None
     status: Literal["UPLOADED", "PROCESSING", "READY", "FAILED"]
     created_at: datetime
+    failure_code: FailureCode | None = Field(
+        description="FAILED일 때 실패 사유 코드. 그 밖의 상태에서는 null"
+    )
+    failure_message: str | None = Field(
+        description="FAILED일 때 사용자에게 보여 줄 실패 사유. 그 밖의 상태에서는 null"
+    )
+    published_date: date | None = Field(
+        description="웹 아티클에서 추출한 발행일. 없거나 PDF면 null"
+    )
 
 
 class DocumentUpdate(BaseModel):
@@ -114,6 +159,7 @@ class SegmentPage(BaseModel):
 LastPosition = Annotated[
     dict[str, Any],
     Field(description='클라이언트가 정하는 독서 위치(JSON 객체). 예: {"segment_index": 12}'),
+    AfterValidator(reject_nul_in_json),
 ]
 
 

@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -7,9 +9,16 @@ from app.db import create_db_engine
 from app.errors import register_error_handlers
 from app.storage import create_storage
 
+logger = logging.getLogger(__name__)
+
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
+    if settings.fetch_allow_private_hosts:
+        logger.warning(
+            "FETCH_ALLOW_PRIVATE_HOSTS가 켜져 있다: 웹 문서 처리 시 루프백·사설·링크로컬 주소도 "
+            "가져온다(SSRF 방어 해제). 로컬 테스트에서만 쓴다."
+        )
     app = FastAPI(title="BariRead API")
     # 요청마다 쓰는 DB 엔진과 저장소 어댑터. 둘 다 만들 때 접속하지 않는다.
     app.state.engine = create_db_engine(settings.database_url)
