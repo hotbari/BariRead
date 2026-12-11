@@ -150,6 +150,8 @@ def test_models_match_migrations(pg_server: URL) -> None:
 def test_lookup_indexes_exist(pg_server: URL) -> None:
     expected = {
         "ix_documents_user_id",
+        "uq_documents_user_content_hash",
+        "uq_documents_user_source_url",
         "ix_document_contents_document_id",
         "uq_document_segments_order",
         "ix_translations_user_id",

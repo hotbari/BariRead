@@ -10,6 +10,9 @@ Thumbs.db
 .env.*
 !.env.example
 
+# 백엔드 로컬 파일 저장소(STORAGE_DIR 기본값)
+backend/storage/
+
 # Python
 __pycache__/
 *.py[cod]

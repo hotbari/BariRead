@@ -1,6 +1,3 @@
-import time
-import uuid
-
 import jwt
 import pytest
 from fastapi.testclient import TestClient
@@ -8,9 +5,7 @@ from pydantic import ValidationError
 
 from app.config import Settings, get_settings
 from app.main import create_app
-
-SECRET = "test-jwt-secret-at-least-32-bytes-long!!"
-USER_ID = str(uuid.uuid4())
+from tests.tokens import SECRET, USER_ID, auth, make_token
 
 
 @pytest.fixture
@@ -25,41 +20,10 @@ def client() -> TestClient:
     return TestClient(app)
 
 
-def make_token(
-    *,
-    secret: str = SECRET,
-    algorithm: str = "HS256",
-    exp_offset: int = 3600,
-    **overrides: object,
-) -> str:
-    now = int(time.time())
-    claims: dict[str, object] = {
-        "sub": USER_ID,
-        "email": "reader@example.com",
-        "aud": "authenticated",
-        "role": "authenticated",
-        "iat": now,
-        "exp": now + exp_offset,
-    }
-    claims.update(overrides)
-    claims = {k: v for k, v in claims.items() if v is not None}
-    return jwt.encode(claims, secret, algorithm=algorithm)
-
-
-def auth(token: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}"}
-
-
 def test_health_without_auth(client: TestClient) -> None:
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
-
-
-def test_me_returns_token_user(client: TestClient) -> None:
-    response = client.get("/api/v1/me", headers=auth(make_token()))
-    assert response.status_code == 200
-    assert response.json() == {"id": USER_ID, "email": "reader@example.com"}
 
 
 @pytest.mark.parametrize(

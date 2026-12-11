@@ -2,9 +2,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
+from app.api import documents, reading_sessions
 from app.auth import CurrentUser, get_current_user
 
 api_router = APIRouter()
+api_router.include_router(documents.router)
+api_router.include_router(reading_sessions.router)
 
 
 @api_router.get("/me")
