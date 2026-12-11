@@ -584,6 +584,27 @@ def test_too_long_paragraph_fails_without_ai_call(
     assert PARAGRAPHS[1] not in selected_texts(provider(api))
 
 
+def test_unexpected_error_in_one_paragraph_does_not_stop_others(
+    api: Api, alice: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document_id, segment_ids = make_document(api, alice)
+    real_save = full_translation._save_segment
+
+    def failing_save(session: Session, run: Any, segment_id: uuid.UUID, **values: Any) -> Any:
+        # 두 번째 문단의 번역 결과를 저장하다 DB 오류(교착 등)가 난 상황
+        if str(segment_id) == segment_ids[1] and values.get("translation"):
+            raise RuntimeError("deadlock detected")
+        return real_save(session, run, segment_id, **values)
+
+    monkeypatch.setattr(full_translation, "_save_segment", failing_save)
+    api.client.post(FULL, headers=user_headers(alice), json={"document_id": document_id})
+
+    status = full_status(api, alice, document_id)
+    assert status["status"] == "COMPLETED"
+    states = [(s["status"], s["failure_code"]) for s in status["segments"]]
+    assert states == [("DONE", None), ("FAILED", "INTERNAL_ERROR"), ("DONE", None)]
+
+
 def test_changing_target_language_translates_again(api: Api, alice: uuid.UUID) -> None:
     document_id, _ = make_document(api, alice)
     headers = user_headers(alice)
