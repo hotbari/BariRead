@@ -3,6 +3,7 @@ from typing import Any
 from fastapi import Request
 from pydantic import BaseModel
 
+from app.ai.provider import AIProvider
 from app.storage import Storage
 
 
@@ -19,3 +20,8 @@ NOT_FOUND: dict[int | str, dict[str, Any]] = {
 def get_storage(request: Request) -> Storage:
     """create_app이 설정대로 만들어 둔 저장소 어댑터."""
     return request.app.state.storage
+
+
+def get_ai_provider(request: Request) -> AIProvider:
+    """create_app이 설정(AI_PROVIDER)대로 만들어 둔 AI 공급자."""
+    return request.app.state.ai_provider

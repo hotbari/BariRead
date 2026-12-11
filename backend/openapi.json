@@ -788,6 +788,281 @@
         }
       }
     },
+    "/api/v1/ai/word-analysis": {
+      "post": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "Analyze Word",
+        "description": "선택한 단어 하나를 문맥과 함께 분석한다(PRD 2.3 단어 선택).\n\nselected_text는 공백 없는 한 단어여야 한다(아니면 422). 같은 입력의 결과는 캐시에서 돌려주고\nAI를 부르지 않는다.",
+        "operationId": "analyze_word_api_v1_ai_word_analysis_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalysisRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WordAnalysisRead"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "없거나 다른 사용자의 리소스",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "본문 처리가 끝나지 않은(READY가 아닌) 문서",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "선택 텍스트가 글자 수 상한보다 김",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "요청 값 검증 실패(선택 텍스트가 세그먼트의 해당 위치와 다름 등, detail 배열) 또는 AI가 분석을 거부함(code AI_REFUSED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/HTTPValidationError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AIErrorDetail"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "오늘의 AI 호출 한도 초과(Retry-After 포함)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIDailyLimitDetail"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "AI 응답이 검증을 통과하지 못함(AI_INVALID_RESPONSE, 재시도 가능) 또는 공급자 설정 오류(AI_PROVIDER_ERROR)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "AI 공급자 일시 오류(AI_UNAVAILABLE). Retry-After가 있을 수 있다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorDetail"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "AI 응답 시간 초과(AI_TIMEOUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorDetail"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ai/sentence-analysis": {
+      "post": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "Analyze Sentence",
+        "description": "선택한 문장(문장 일부·여러 문장도 된다)을 번역하고 분석한다(PRD 2.3 문장 선택).",
+        "operationId": "analyze_sentence_api_v1_ai_sentence_analysis_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalysisRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SentenceAnalysisRead"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "없거나 다른 사용자의 리소스",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "본문 처리가 끝나지 않은(READY가 아닌) 문서",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "선택 텍스트가 글자 수 상한보다 김",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "요청 값 검증 실패(선택 텍스트가 세그먼트의 해당 위치와 다름 등, detail 배열) 또는 AI가 분석을 거부함(code AI_REFUSED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/HTTPValidationError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AIErrorDetail"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "오늘의 AI 호출 한도 초과(Retry-After 포함)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIDailyLimitDetail"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "AI 응답이 검증을 통과하지 못함(AI_INVALID_RESPONSE, 재시도 가능) 또는 공급자 설정 오류(AI_PROVIDER_ERROR)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "AI 공급자 일시 오류(AI_UNAVAILABLE). Retry-After가 있을 수 있다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorDetail"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "AI 응답 시간 초과(AI_TIMEOUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorDetail"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ai/usage": {
+      "get": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "Read Usage",
+        "description": "본인의 오늘(UTC) AI 사용량과 한도, 초기화 시각.",
+        "operationId": "read_usage_api_v1_ai_usage_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIUsageRead"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/me": {
       "get": {
         "summary": "Read Me",
@@ -814,6 +1089,217 @@
   },
   "components": {
     "schemas": {
+      "AIDailyLimitDetail": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "code": {
+            "type": "string",
+            "const": "AI_DAILY_LIMIT",
+            "title": "Code"
+          },
+          "retryable": {
+            "type": "boolean",
+            "title": "Retryable"
+          },
+          "resets_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Resets At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail",
+          "code",
+          "retryable",
+          "resets_at"
+        ],
+        "title": "AIDailyLimitDetail",
+        "description": "429. 오늘의 AI 호출 한도를 다 썼다. Retry-After 헤더(초)도 함께 보낸다."
+      },
+      "AIErrorDetail": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "AI_INVALID_RESPONSE",
+              "AI_REFUSED",
+              "AI_UNAVAILABLE",
+              "AI_TIMEOUT",
+              "AI_PROVIDER_ERROR"
+            ],
+            "title": "Code"
+          },
+          "retryable": {
+            "type": "boolean",
+            "title": "Retryable"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail",
+          "code",
+          "retryable"
+        ],
+        "title": "AIErrorDetail",
+        "description": "AI 호출 오류. code로 종류를 가르고 retryable이 true면 잠시 뒤 다시 시도할 수 있다."
+      },
+      "AIUsageRead": {
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day",
+            "description": "UTC 날짜"
+          },
+          "request_count": {
+            "type": "integer",
+            "title": "Request Count",
+            "description": "오늘 AI 호출 수(캐시 적중 제외). 한도에 센다"
+          },
+          "request_limit": {
+            "type": "integer",
+            "title": "Request Limit",
+            "description": "하루 AI 호출 한도(AI_DAILY_REQUEST_LIMIT)"
+          },
+          "remaining": {
+            "type": "integer",
+            "title": "Remaining"
+          },
+          "cache_hits": {
+            "type": "integer",
+            "title": "Cache Hits",
+            "description": "캐시에서 돌려준 요청 수(한도에 세지 않는다)"
+          },
+          "input_tokens": {
+            "type": "integer",
+            "title": "Input Tokens"
+          },
+          "output_tokens": {
+            "type": "integer",
+            "title": "Output Tokens"
+          },
+          "resets_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Resets At",
+            "description": "한도가 초기화되는 시각(다음 UTC 자정)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "day",
+          "request_count",
+          "request_limit",
+          "remaining",
+          "cache_hits",
+          "input_tokens",
+          "output_tokens",
+          "resets_at"
+        ],
+        "title": "AIUsageRead",
+        "description": "본인의 오늘(UTC) AI 사용량."
+      },
+      "AnalysisContext": {
+        "properties": {
+          "previous_sentence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Sentence",
+            "description": "앞 문장. 문서의 처음이면 null"
+          },
+          "sentence": {
+            "type": "string",
+            "title": "Sentence",
+            "description": "선택 텍스트가 든 문장(길면 선택 주변만)"
+          },
+          "next_sentence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Sentence",
+            "description": "뒤 문장. 문서의 끝이면 null"
+          }
+        },
+        "type": "object",
+        "required": [
+          "previous_sentence",
+          "sentence",
+          "next_sentence"
+        ],
+        "title": "AnalysisContext",
+        "description": "분석에 쓴 문맥(PRD 9.3 \"분석에 사용한 문맥을 기록한다\")."
+      },
+      "AnalysisRequest": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "segment_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Segment Id"
+          },
+          "selected_text": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Selected Text",
+            "description": "세그먼트 original_text[start_offset:end_offset]와 같아야 한다"
+          },
+          "start_offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Start Offset",
+            "description": "세그먼트 original_text 안의 선택 시작 위치(유니코드 코드 포인트)"
+          },
+          "end_offset": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "End Offset",
+            "description": "선택 끝 위치(포함하지 않음)"
+          },
+          "target_language": {
+            "type": "string",
+            "maxLength": 16,
+            "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$",
+            "title": "Target Language",
+            "default": "ko",
+            "examples": [
+              "ko"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "document_id",
+          "segment_id",
+          "selected_text",
+          "start_offset",
+          "end_offset"
+        ],
+        "title": "AnalysisRequest",
+        "description": "선택 영역 분석 요청. 문맥은 서버가 이 세그먼트와 앞뒤 세그먼트에서 만든다."
+      },
       "CurrentUser": {
         "properties": {
           "id": {
@@ -1044,6 +1530,58 @@
         ],
         "title": "ErrorDetail"
       },
+      "ExampleSentence": {
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "general",
+              "academic"
+            ],
+            "title": "Category",
+            "description": "일반 활용 또는 학술 활용"
+          },
+          "sentence": {
+            "type": "string",
+            "title": "Sentence",
+            "description": "원문 언어 예문"
+          },
+          "translation": {
+            "type": "string",
+            "title": "Translation",
+            "description": "목표 언어 번역"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "category",
+          "sentence",
+          "translation"
+        ],
+        "title": "ExampleSentence"
+      },
+      "GrammarPoint": {
+        "properties": {
+          "point": {
+            "type": "string",
+            "title": "Point",
+            "description": "문법 항목 이름. 목표 언어"
+          },
+          "explanation": {
+            "type": "string",
+            "title": "Explanation",
+            "description": "이 문장에서 어떻게 쓰였는지. 목표 언어"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "point",
+          "explanation"
+        ],
+        "title": "GrammarPoint"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -1190,6 +1728,26 @@
         "title": "ReadingSessionUpdate",
         "description": "보낸 필드만 바꾼다. ended_at은 시간대가 있는 시각이어야 하고 started_at보다 앞설 수 없다."
       },
+      "RelatedWord": {
+        "properties": {
+          "word": {
+            "type": "string",
+            "title": "Word"
+          },
+          "relation": {
+            "type": "string",
+            "title": "Relation",
+            "description": "관계(파생어, 같은 어근 등). 목표 언어"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "word",
+          "relation"
+        ],
+        "title": "RelatedWord"
+      },
       "SegmentPage": {
         "properties": {
           "items": {
@@ -1284,6 +1842,130 @@
         ],
         "title": "SegmentRead"
       },
+      "SentenceAnalysisRead": {
+        "properties": {
+          "translation": {
+            "type": "string",
+            "title": "Translation",
+            "description": "자연스러운 목표 언어 번역"
+          },
+          "structure": {
+            "type": "string",
+            "title": "Structure",
+            "description": "문장 구조(주절·종속절, 주어·동사 등) 설명. 목표 언어"
+          },
+          "key_grammar": {
+            "items": {
+              "$ref": "#/components/schemas/GrammarPoint"
+            },
+            "type": "array",
+            "title": "Key Grammar",
+            "description": "핵심 문법"
+          },
+          "key_vocabulary": {
+            "items": {
+              "$ref": "#/components/schemas/VocabularyItem"
+            },
+            "type": "array",
+            "title": "Key Vocabulary",
+            "description": "주요 어휘"
+          },
+          "contextual_meaning": {
+            "type": "string",
+            "title": "Contextual Meaning",
+            "description": "앞뒤 문맥에서 이 문장이 하는 역할과 의미"
+          },
+          "similar_expressions": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarExpression"
+            },
+            "type": "array",
+            "title": "Similar Expressions",
+            "description": "유사한 표현"
+          },
+          "selected_text": {
+            "type": "string",
+            "title": "Selected Text",
+            "description": "분석한 원문(앞뒤 공백 제거)"
+          },
+          "context": {
+            "$ref": "#/components/schemas/AnalysisContext"
+          },
+          "ai_generated": {
+            "type": "boolean",
+            "title": "Ai Generated",
+            "description": "항상 true. AI가 만든 설명이며 검증된 사전 정보가 아니다(PRD 12장 원칙 6)",
+            "default": true
+          },
+          "cached": {
+            "type": "boolean",
+            "title": "Cached",
+            "description": "같은 입력의 저장된 결과를 돌려줬으면 true(AI를 부르지 않음)"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "description": "결과를 만든 모델"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "translation",
+          "structure",
+          "key_grammar",
+          "key_vocabulary",
+          "contextual_meaning",
+          "similar_expressions",
+          "selected_text",
+          "context",
+          "cached",
+          "model"
+        ],
+        "title": "SentenceAnalysisRead",
+        "description": "문장 분석 결과(PRD 2.3 문장 선택)."
+      },
+      "SimilarExpression": {
+        "properties": {
+          "expression": {
+            "type": "string",
+            "title": "Expression",
+            "description": "원문 언어의 유사한 표현"
+          },
+          "explanation": {
+            "type": "string",
+            "title": "Explanation",
+            "description": "뜻과 원문 표현과의 차이. 목표 언어"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expression",
+          "explanation"
+        ],
+        "title": "SimilarExpression"
+      },
+      "SimilarWord": {
+        "properties": {
+          "word": {
+            "type": "string",
+            "title": "Word"
+          },
+          "difference": {
+            "type": "string",
+            "title": "Difference",
+            "description": "선택한 단어와의 의미·쓰임 차이. 목표 언어"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "word",
+          "difference"
+        ],
+        "title": "SimilarWord"
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -1323,6 +2005,135 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "VocabularyItem": {
+        "properties": {
+          "term": {
+            "type": "string",
+            "title": "Term",
+            "description": "원문 표기 그대로의 단어·구"
+          },
+          "meaning": {
+            "type": "string",
+            "title": "Meaning",
+            "description": "이 문장에서의 의미. 목표 언어"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "term",
+          "meaning"
+        ],
+        "title": "VocabularyItem"
+      },
+      "WordAnalysisRead": {
+        "properties": {
+          "lemma": {
+            "type": "string",
+            "title": "Lemma",
+            "description": "기본형"
+          },
+          "part_of_speech": {
+            "type": "string",
+            "title": "Part Of Speech",
+            "description": "이 문맥에서의 품사. 목표 언어"
+          },
+          "contextual_meaning": {
+            "type": "string",
+            "title": "Contextual Meaning",
+            "description": "이 문맥에서의 의미. 목표 언어"
+          },
+          "dictionary_definition": {
+            "type": "string",
+            "title": "Dictionary Definition",
+            "description": "일반적인 영어 사전식 정의"
+          },
+          "etymology": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Etymology",
+            "description": "어원과 단어 형성 과정. 목표 언어. 확실한 근거가 없으면 null"
+          },
+          "etymology_uncertain": {
+            "type": "boolean",
+            "title": "Etymology Uncertain",
+            "description": "어원이 확실하지 않거나 근거가 부족하면 true. true면 etymology를 사실로 단정하지 않는다"
+          },
+          "related_words": {
+            "items": {
+              "$ref": "#/components/schemas/RelatedWord"
+            },
+            "type": "array",
+            "title": "Related Words",
+            "description": "관련 단어와 파생어"
+          },
+          "example_sentences": {
+            "items": {
+              "$ref": "#/components/schemas/ExampleSentence"
+            },
+            "type": "array",
+            "title": "Example Sentences",
+            "description": "일반·학술 활용 예문"
+          },
+          "similar_words": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarWord"
+            },
+            "type": "array",
+            "title": "Similar Words",
+            "description": "유사 단어와 의미 차이"
+          },
+          "selected_text": {
+            "type": "string",
+            "title": "Selected Text",
+            "description": "분석한 원문(앞뒤 공백 제거)"
+          },
+          "context": {
+            "$ref": "#/components/schemas/AnalysisContext"
+          },
+          "ai_generated": {
+            "type": "boolean",
+            "title": "Ai Generated",
+            "description": "항상 true. AI가 만든 설명이며 검증된 사전 정보가 아니다(PRD 12장 원칙 6)",
+            "default": true
+          },
+          "cached": {
+            "type": "boolean",
+            "title": "Cached",
+            "description": "같은 입력의 저장된 결과를 돌려줬으면 true(AI를 부르지 않음)"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "description": "결과를 만든 모델"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "lemma",
+          "part_of_speech",
+          "contextual_meaning",
+          "dictionary_definition",
+          "etymology",
+          "etymology_uncertain",
+          "related_words",
+          "example_sentences",
+          "similar_words",
+          "selected_text",
+          "context",
+          "cached",
+          "model"
+        ],
+        "title": "WordAnalysisRead",
+        "description": "단어 분석 결과(PRD 2.3 단어 선택)."
       }
     },
     "securitySchemes": {

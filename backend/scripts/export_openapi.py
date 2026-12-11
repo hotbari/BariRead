@@ -22,6 +22,8 @@ def render_openapi() -> str:
 if __name__ == "__main__":
     # 스키마는 설정 값과 무관하지만 앱을 만들려면 JWT Secret이 있어야 한다. .env가 없어도 돌게 둔다.
     os.environ.setdefault("SUPABASE_JWT_SECRET", "openapi-export-placeholder-secret-32+")
+    # AI 키 없이도 앱을 만들 수 있게 가짜 공급자를 쓴다(스키마는 공급자와 무관하다).
+    os.environ["AI_PROVIDER"] = "fake"
     sys.path.insert(0, str(BACKEND_DIR))
     SNAPSHOT_FILE.write_text(render_openapi(), encoding="utf-8", newline="\n")
     print(f"wrote {SNAPSHOT_FILE}")

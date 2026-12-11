@@ -16,6 +16,8 @@ from pydantic import (
     model_validator,
 )
 
+from app.ai.context import AnalysisContext
+from app.ai.prompts import SentenceAnalysis, WordAnalysis
 from app.extraction import FailureCode
 
 NUL_MESSAGE = "NUL 문자(\\u0000)는 쓸 수 없다"
@@ -190,3 +192,86 @@ class ReadingPosition(BaseModel):
         description="이 문서에서 가장 최근에 시작한 세션 중 위치가 기록된 세션의 last_position. "
         "없으면 null"
     )
+
+
+# BCP 47 언어 태그(ko, en, pt-BR 등). 프롬프트에 그대로 넣으므로 이 형식만 받는다.
+TargetLanguage = Annotated[
+    str, Field(pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$", max_length=16, examples=["ko"])
+]
+
+
+class AnalysisRequest(BaseModel):
+    """선택 영역 분석 요청. 문맥은 서버가 이 세그먼트와 앞뒤 세그먼트에서 만든다."""
+
+    document_id: uuid.UUID
+    segment_id: uuid.UUID
+    selected_text: Annotated[
+        str,
+        Field(
+            min_length=1,
+            description="세그먼트 original_text[start_offset:end_offset]와 같아야 한다",
+        ),
+        AfterValidator(reject_nul),
+    ]
+    start_offset: int = Field(
+        ge=0, description="세그먼트 original_text 안의 선택 시작 위치(유니코드 코드 포인트)"
+    )
+    end_offset: int = Field(gt=0, description="선택 끝 위치(포함하지 않음)")
+    target_language: TargetLanguage = "ko"
+
+    @model_validator(mode="after")
+    def offsets_in_order(self) -> "AnalysisRequest":
+        if self.end_offset <= self.start_offset:
+            raise ValueError("end_offset은 start_offset보다 커야 한다")
+        return self
+
+
+class AnalysisInfo(BaseModel):
+    selected_text: str = Field(description="분석한 원문(앞뒤 공백 제거)")
+    context: AnalysisContext
+    ai_generated: bool = Field(
+        default=True,
+        description="항상 true. AI가 만든 설명이며 검증된 사전 정보가 아니다(PRD 12장 원칙 6)",
+    )
+    cached: bool = Field(description="같은 입력의 저장된 결과를 돌려줬으면 true(AI를 부르지 않음)")
+    model: str = Field(description="결과를 만든 모델")
+
+
+class WordAnalysisRead(AnalysisInfo, WordAnalysis):
+    """단어 분석 결과(PRD 2.3 단어 선택)."""
+
+
+class SentenceAnalysisRead(AnalysisInfo, SentenceAnalysis):
+    """문장 분석 결과(PRD 2.3 문장 선택)."""
+
+
+class AIUsageRead(BaseModel):
+    """본인의 오늘(UTC) AI 사용량."""
+
+    day: date = Field(description="UTC 날짜")
+    request_count: int = Field(description="오늘 AI 호출 수(캐시 적중 제외). 한도에 센다")
+    request_limit: int = Field(description="하루 AI 호출 한도(AI_DAILY_REQUEST_LIMIT)")
+    remaining: int
+    cache_hits: int = Field(description="캐시에서 돌려준 요청 수(한도에 세지 않는다)")
+    input_tokens: int
+    output_tokens: int
+    resets_at: datetime = Field(description="한도가 초기화되는 시각(다음 UTC 자정)")
+
+
+class AIErrorDetail(BaseModel):
+    """AI 호출 오류. code로 종류를 가르고 retryable이 true면 잠시 뒤 다시 시도할 수 있다."""
+
+    detail: str
+    code: Literal[
+        "AI_INVALID_RESPONSE", "AI_REFUSED", "AI_UNAVAILABLE", "AI_TIMEOUT", "AI_PROVIDER_ERROR"
+    ]
+    retryable: bool
+
+
+class AIDailyLimitDetail(BaseModel):
+    """429. 오늘의 AI 호출 한도를 다 썼다. Retry-After 헤더(초)도 함께 보낸다."""
+
+    detail: str
+    code: Literal["AI_DAILY_LIMIT"]
+    retryable: bool
+    resets_at: datetime
