@@ -48,7 +48,15 @@ Postgres에서 `upgrade head`를 실행하면 마이그레이션 `0002`가 이 �
 | `AI_TIMEOUT_SECONDS` | 아니오 | 공급자 호출 한 번의 시간 상한(초). 넘으면 `504`. 기본값 `30`. |
 | `AI_WORD_MAX_CHARS` | 아니오 | 단어 분석 선택 텍스트 최대 글자 수. 넘으면 `413`. 기본값 `64`. |
 | `AI_SENTENCE_MAX_CHARS` | 아니오 | 문장 분석 선택 텍스트 최대 글자 수. 넘으면 `413`. 기본값 `1000`. |
+| `AI_TRANSLATION_MAX_CHARS` | 아니오 | 선택 영역 번역의 선택 텍스트 최대 글자 수. 넘으면 `413`. 기본값 `2000`. |
+| `AI_PARAGRAPH_MAX_CHARS` | 아니오 | 전체 번역에서 문단 하나의 최대 글자 수. 넘는 문단은 AI에 보내지 않고 `SEGMENT_TOO_LONG`으로 실패시킨다. 기본값 `4000`. |
 | `AI_DAILY_REQUEST_LIMIT` | 아니오 | 사용자 한 명이 UTC 하루에 할 수 있는 AI 호출 수(캐시 적중 제외). 넘으면 `429`. 기본값 `200`. |
+| `AI_DAILY_NO_RESPONSE_ALLOWANCE` | 아니오 | 공급자가 토큰을 돌려주지 않은 실패(연결 실패·5xx·시간 초과)를 하루 이만큼까지는 한도에 세지 않는다. 넘는 실패는 센다. 기본값 `20`. |
+| `AI_MAX_CONCURRENT_CALLS` | 아니오 | 한 프로세스에서 동시에 진행하는 AI 호출 수. 넘으면 `503 AI_BUSY`. 기본값 `16`. |
+| `AI_MAX_CONCURRENT_CALLS_PER_USER` | 아니오 | 사용자 한 명의 동시 AI 호출 수(프로세스 단위). 넘으면 `503 AI_BUSY`. 기본값 `4`. |
+| `FULL_TRANSLATION_CONCURRENCY` | 아니오 | 전체 번역에서 문서 하나의 문단을 동시에 번역하는 수. 기본값 `2`. |
+| `FULL_TRANSLATION_MAX_JOBS` | 아니오 | 한 프로세스에서 동시에 도는 전체 번역 작업 수. 나머지는 차례를 기다린다. 기본값 `2`. |
+| `FULL_TRANSLATION_STALE_SECONDS` | 아니오 | 진행 기록이 이 시간(초) 넘게 없는 전체 번역 작업은 멈춘 것으로 보고 재요청을 받는다. 문단 하나의 최악 처리 시간(호출 자리 대기 60초 + `AI_TIMEOUT_SECONDS`의 네 배)보다 길게 둔다. 기본값 `300`. |
 
 ## API
 
@@ -72,6 +80,10 @@ API 경로는 `/api/v1` 아래에 둔다.
 | POST | `/api/v1/ai/word-analysis` | Bearer | `200` 단어 분석. JSON `{"document_id", "segment_id", "selected_text", "start_offset", "end_offset", "target_language"?}`(아래 "AI 분석") |
 | POST | `/api/v1/ai/sentence-analysis` | Bearer | `200` 문장 분석. 요청은 단어 분석과 같다 |
 | GET | `/api/v1/ai/usage` | Bearer | `200` 본인의 오늘(UTC) AI 사용량·한도·초기화 시각 |
+| POST | `/api/v1/translations` | Bearer | `200` 선택 영역 번역(원문과 번역문). 요청은 단어 분석과 같다(아래 "번역") |
+| GET | `/api/v1/translations` | Bearer | `200 {"items": [...], "total": n}` 본인 번역(최근순). `document_id`·`segment_id` 필터, `limit`(1~100, 기본 50)·`offset` |
+| POST | `/api/v1/translations/full` | Bearer | `202` 전체 번역 진행 상태. JSON `{"document_id", "target_language"?, "retry_failed"?, "segment_ids"?}`. 응답 뒤 백그라운드에서 문단 단위로 번역한다. 이미 진행 중이면 `409` |
+| GET | `/api/v1/translations/full/{document_id}` | Bearer | `200` 전체 번역 진행 상태(문단 수와 문단별 상태) |
 
 요청·응답의 정확한 형태는 `openapi.json`(아래 "API 계약")이 기준이다. 없는 리소스와 다른 사용자의
 리소스는 구분하지 않고 모두 `404`다. 오류 본문은 `{"detail": "..."}`이며, 요청 값 검증 실패(`422`)는
@@ -231,8 +243,9 @@ PRD 2.3 선택 영역 분석과 6.4 AI 처리 설계. 코드는 `app/ai/`(공급
   `AnthropicProvider`(기본, `anthropic` SDK의 Messages API)와 `FakeProvider`(`AI_PROVIDER=fake`, 요청
   해시로 만든 같은 결과를 늘 돌려주고 받은 요청을 `calls`에 쌓는다. 네트워크를 쓰지 않는다)다. 앱 기동 시
   `create_provider`가 설정대로 하나를 만들고, `anthropic`인데 `ANTHROPIC_API_KEY`가 없으면 그 자리에서
-  실패한다. 새 호출 종류(예: 번역)는 `AIKind`에 값을, `app/ai/prompts/`에 `PromptSpec` 하나를,
-  `FakeProvider.RESPONSES`에 가짜 응답 하나를 더하고 `app/services/ai.py`의 캐시·사용량·한도를 그대로 쓴다.
+  실패한다. 새 호출 종류는 `AIKind`에 값을, `app/ai/prompts/`에 `PromptSpec` 하나를,
+  `FakeProvider.RESPONSES`에 가짜 응답 하나를 더하고 `app/services/ai.py`의 `generate`(동시 호출 상한·
+  사용량·한도)를 그대로 쓴다(번역이 그렇게 붙었다, 아래 "번역").
 - Anthropic 호출: 구조화 출력(`output_config.format`, 출력 스키마의 JSON 스키마)과
   `output_config.effort`(`AI_EFFORT`, 기본 `low`)를 쓰고 `temperature` 등 샘플링 값·사고 설정·도구는
   보내지 않는다. 응답의 `stop_reason`이 `refusal`이면 거부, `end_turn`이 아니면(`max_tokens` 등으로
@@ -250,8 +263,9 @@ PRD 2.3 선택 영역 분석과 6.4 AI 처리 설계. 코드는 `app/ai/`(공급
   `etymology: null`)로 표시하도록 프롬프트와 스키마에 둔다(PRD 6.4, 9.3). 분석에 쓴 문맥을 `context`로
   함께 돌려준다(PRD 9.3).
 - 입력: `selected_text`는 세그먼트 `original_text`의 `[start_offset, end_offset)`과 정확히 같아야 한다.
-  위치는 유니코드 코드 포인트 기준이다(JavaScript 문자열 인덱스(UTF-16)와는 이모지 등 BMP 밖 글자에서
-  다르다). 다르거나 범위를 벗어나면 `422`, 남의 문서·없는 문서·그 문서에 없는 세그먼트는 `404`,
+  위치는 유니코드 코드 포인트(Python 문자열 인덱스) 기준이다. JavaScript 문자열 인덱스(UTF-16 코드
+  단위)와는 이모지 등 BMP 밖 글자가 앞에 있으면 다르므로 웹이 코드 포인트로 바꿔 보낸다(예:
+  `[...text.slice(0, i)].length`). 번역(`POST /translations`)도 같다. 다르거나 범위를 벗어나면 `422`, 남의 문서·없는 문서·그 문서에 없는 세그먼트는 `404`,
   `READY`가 아닌 문서는 `409`, 글자 수가 `AI_WORD_MAX_CHARS`·`AI_SENTENCE_MAX_CHARS`를 넘으면 `413`이다.
   `target_language`(기본 `ko`)는 BCP 47 형식만 받는다.
 - 선택 형태: 단어 분석은 앞뒤 공백을 뺀 뒤 공백 없는 한 단어(글자·숫자 하나 이상)만 받고 아니면 `422`,
@@ -265,8 +279,15 @@ PRD 2.3 선택 영역 분석과 6.4 AI 처리 설계. 코드는 `app/ai/`(공급
   사용자의 캐시는 돌려주지 않는다. 문서를 지우면 그 문서로 만든 캐시도 지워진다. 만료는 없다.
 - 사용량(`ai_usage`): 분석 요청마다 한 행(사용자, 종류, 모델, 입력·출력 토큰, 캐시 적중 여부, 시각)을
   남긴다. 검증 실패 재시도까지 한 요청의 토큰은 합쳐 한 행이다. 공급자가 토큰을 돌려준 실패(거부·검증
-  실패)도 기록하고 한도에 센다. 토큰을 돌려주지 않은 실패(연결 실패·5xx·시간 초과)는 남기지 않는다.
-  캐시 적중은 `cache_hit: true`, 토큰 0으로 남기고 한도에 세지 않는다.
+  실패)도 기록하고 한도에 센다. 캐시 적중은 `cache_hit: true`, 토큰 0으로 남기고 한도에 세지 않는다.
+- 응답 없는 실패: 토큰을 돌려받지 못한 실패(연결 실패·5xx·시간 초과·잘못된 설정의 4xx)는 행을 지우지
+  않고 `no_response: true`(토큰 0)로 남긴다. 시간 초과·연결 끊김은 공급자가 이미 처리·청구했을 수
+  있는데, 예전처럼 세지 않으면 이런 요청을 횟수 제한 없이 반복할 수 있었다. 그렇다고 모두 한도에 세면
+  공급자 장애 때 정상 사용자의 재시도가 한도를 깎는다. 그래서 하루 `AI_DAILY_NO_RESPONSE_ALLOWANCE`
+  (기본 20)번까지는 세지 않고 넘는 만큼만 센다. 짧은 시간 창의 쿨다운은 창이 지나면 다시 반복할 수
+  있어 하루 호출 수를 묶지 못하지만, 이 방식은 사용자 한 명의 하루 공급자 호출 수를 정확히
+  `AI_DAILY_REQUEST_LIMIT + AI_DAILY_NO_RESPONSE_ALLOWANCE` 이하로 묶는다. `GET /ai/usage`의
+  `request_count`도 같은 방식으로 센다.
 - 일일 한도는 **요청 수**(`AI_DAILY_REQUEST_LIMIT`, 기본 200)로 센다. 토큰 수는 응답을 받아야 알 수 있어
   부르기 전에 한도를 지킬 수 없지만, 요청 수는 부르기 전에 정확히 셀 수 있고 사용자에게 "남은 횟수"로
   안내하기 쉽다. 요청 하나의 비용은 선택 길이 상한·문맥 300자·`max_tokens`로 묶여 있으므로 요청 수 한도가
@@ -276,6 +297,13 @@ PRD 2.3 선택 영역 분석과 6.4 AI 처리 설계. 코드는 `app/ai/`(공급
 - 동시 요청: 공급자를 부르기 전에 그 사용자의 `users` 행을 잠그고 오늘 요청 수를 센 뒤 사용량 행(토큰
   0)을 넣고 커밋한다. 같은 사용자의 요청은 이 잠금에서 차례로 세므로 동시에 보내도 한도를 넘지 않는다
   (오차 없음). 공급자 호출은 잠금과 트랜잭션 밖에서 한다.
+- 동시 호출 상한(`app/ai/gate.py`): 공급자 호출은 끝날 때까지 스레드 하나를 붙잡으므로, 상한이 없으면
+  느린 공급자 앞에 요청이 쌓여 동기 엔드포인트의 스레드 풀(기본 40)이 고갈되고 AI와 무관한 API까지
+  멈춘다. 프로세스 전체(`AI_MAX_CONCURRENT_CALLS`, 기본 16)와 사용자별(`AI_MAX_CONCURRENT_CALLS_PER_USER`,
+  기본 4) 동시 호출 수를 세어, 자리가 없으면 기다리지 않고 `503 AI_BUSY`(`Retry-After: 2`)로 바로
+  거절한다. 자리는 캐시를 확인한 뒤, 한도를 세기 전에 잡으므로 거절한 요청은 공급자를 부르지 않고
+  한도에도 세지 않는다. 전체 번역 작업도 같은 상한 안에서 자리가 날 때까지(최대 60초) 기다려 부른다.
+  상한은 프로세스마다 센다(uvicorn 워커를 여러 개 띄우면 워커 수만큼 곱해진다).
 - 오류: 공급자 SDK의 예외와 원문 메시지는 내보내지 않고 아래로 바꾼다. 본문은
   `{"detail": "<사용자에게 보여 줄 문장>", "code", "retryable"}`이다.
 
@@ -285,12 +313,76 @@ PRD 2.3 선택 영역 분석과 6.4 AI 처리 설계. 코드는 `app/ai/`(공급
 | `502` | `AI_INVALID_RESPONSE` | `true` | 응답이 스키마 검증을 통과하지 못함(한 번 다시 부른 뒤에도) |
 | `502` | `AI_PROVIDER_ERROR` | `false` | 다시 시도해도 낫지 않는 공급자 오류(잘못된 키·모델 등 서버 설정, 4xx) |
 | `503` | `AI_UNAVAILABLE` | `true` | 공급자 일시 오류(연결 실패, 429, 5xx). 공급자가 알려 주면 `Retry-After` |
+| `503` | `AI_BUSY` | `true` | 동시 AI 호출 상한 초과(프로세스 전체 또는 사용자별). `Retry-After` |
 | `504` | `AI_TIMEOUT` | `true` | `AI_TIMEOUT_SECONDS` 안에 응답하지 않음 |
 | `429` | `AI_DAILY_LIMIT` | `false` | 오늘의 한도 초과. `resets_at`과 `Retry-After` |
 
 - 로그: API 키·프롬프트·문서 텍스트·응답 내용은 남기지 않고 종류·상태 코드·request id만 남긴다. SDK의
   DEBUG 로그는 요청 본문을 그대로 남기므로 `anthropic` 로거는 WARNING 이상만 낸다.
 - 공급자 호출은 동기 엔드포인트의 스레드에서 돈다. 최악의 대기는 대략 `AI_TIMEOUT_SECONDS`의 네 배다(SDK 재시도 한 번 × 검증 실패 재시도 한 번).
+
+### 번역(선택 영역·전체)
+
+PRD 2.4 전체 번역, 6.4 번역 요청, 9.3 AI 품질. 코드는 `app/ai/prompts/translation.py`(프롬프트·출력
+스키마), `app/services/translation.py`(선택 번역·조회), `app/services/full_translation.py`(전체 번역
+작업), `app/api/translations.py`. 캐시 밖의 공급자 호출은 모두 `app/services/ai.py`의 `generate`를 거치므로
+위 "AI 분석"의 동시 호출 상한·사용량·일일 한도·오류 형식을 그대로 따른다.
+
+- 프롬프트: 선택 번역(`translation`)과 문단 번역(`full_translation`)은 같은 시스템 프롬프트·출력 스키마
+  (`translation`, `terms[{term, translation, explanation}]`)를 쓴다. 선택 텍스트만 번역하고 앞뒤 문장은
+  뜻·용어를 정하는 문맥으로만 쓰며, 원문을 요약·해설로 바꾸지 않고, 전문 용어·고유명사·약어는 번역어
+  뒤 괄호에 원문 표기를 두도록(예: `기계 학습(machine learning)`) 지시한다. 문서 텍스트는 분석과 같은
+  주입 방어 규칙(태그로 감싸고 `<`·`>`·`&` 이스케이프, 도구 없음, 스키마 검증)을 따른다. 문단 번역은 문단
+  전체가 `<selected_text>`이므로 `<sentence>`를 따로 보내지 않는다(같은 텍스트를 두 번 보내지 않게).
+- 원문 유지: 응답과 `translations` 행은 원문(`source_text`, 앞뒤 공백 제거)과 번역문(`translated_text`)을
+  함께 담고 `ai_generated: true`를 붙인다(PRD 12장 원칙 1·6). 전체 번역도 `original_text`를 바꾸지 않고
+  `document_segments.translation`에 따로 둔다. 번역에 쓴 문맥은 `context`로 함께 돌려주고 저장한다.
+- 선택 번역(`POST /translations`): 입력·검증·문맥은 문장 분석과 같다(남의 문서 `404`, `READY` 아님 `409`,
+  위치 불일치 `422`, `AI_TRANSLATION_MAX_CHARS` 초과 `413`). 결과는 `translations`에 저장한다. 사용자·
+  문서·세그먼트·원문 언어·목표 언어·모델·effort·프롬프트 버전·원문·문맥의 SHA-256(`cache_key`,
+  `(user_id, cache_key)` UNIQUE)이 같으면 저장된 행을 `cached: true`로 돌려주고 공급자를 부르지 않으며
+  한도에도 세지 않는다(한도를 넘었어도 돌려준다). 원문 언어는 감지하지 않으므로 문서의
+  `source_language`, 없으면 `und`다. 문서를 지우면 그 번역도 지워지고, 재처리로 세그먼트가 바뀌면
+  `segment_id`가 null이 된다.
+- 조회(`GET /translations`): 본인 행만 최근순으로 돌려준다. `document_id`가 남의 문서·없는 문서면 `404`.
+- 전체 번역(`POST /translations/full`): 사용자가 요청할 때만 돈다(문서 처리나 조회가 번역을 부르지
+  않는다). 문서 전체를 한 번에 보내지 않고 문단(세그먼트)마다 한 번 부르며, 문단과 앞뒤 문단의 맞닿은
+  문장만 보낸다. 요청은 문서마다 한 행인 `full_translation_jobs`를 잠그고 `RUNNING`(새 `run_id`)으로 잡은
+  뒤 `202`로 진행 상태를 돌려주고, 번역은 `extract`처럼 `BackgroundTasks`로 응답 뒤 전용 스레드
+  한도(`FULL_TRANSLATION_MAX_JOBS`) 안에서 한다. 한 문서의 문단은 동시에 `FULL_TRANSLATION_CONCURRENCY`
+  개까지 번역한다.
+  - 대상: 기본은 대기(`PENDING`) 문단, `retry_failed: true`는 실패(`FAILED`) 문단만, `segment_ids`는 그
+    세그먼트 중 끝나지 않은 것만(둘을 함께 보내거나 이 문서에 없는 세그먼트면 `422`). 이미 번역된
+    (`DONE`) 문단은 어떤 요청에서도 다시 번역하지 않는다(캐시). `target_language`가 이전 요청과 다르면
+    이전 번역을 모두 지우고 처음부터 번역한다(`translation` 컬럼은 언어 하나만 담는다).
+  - 결과: 문단마다 끝나는 대로 `translation`·`translation_status`(`DONE`/`FAILED`)·
+    `translation_failure_code`를 커밋하므로, 뒤의 실패나 중단과 상관없이 끝난 문단은 남는다. 거부·검증
+    실패 등 문단 하나의 실패는 그 문단만 `FAILED`로 두고 나머지를 계속한다. 일시 오류(`AI_UNAVAILABLE`·
+    `AI_TIMEOUT`·`AI_PROVIDER_ERROR`·`INTERNAL_ERROR`)가 연달아 3번 나면 장애로 보고 새 문단을 시작하지
+    않고 그 사유로 `PAUSED`가 된다(장애 중 한도를 헛되이 쓰지 않게).
+  - 일일 한도: 한도에 걸리면 새 문단을 시작하지 않고 `PAUSED`(`stop_code: AI_DAILY_LIMIT`, `resets_at`)로
+    멈춘다. 남은 문단은 `PENDING`으로 남고 `next_segment_index`가 중단 지점(번역하지 않은 첫 문단)이다.
+    한도가 초기화된 뒤 같은 요청을 보내면 거기서부터 이어서 번역한다. 동시 호출 자리를 60초 안에 얻지
+    못하면 `AI_BUSY`로 같은 방식으로 멈춘다.
+  - 동시 요청·멈춘 작업: 같은 문서가 `RUNNING`이면 `409`다. 실행은 문단 결과를 쓸 때마다 작업 행을 잠가
+    자기 `run_id`인지 확인하고 `heartbeat_at`을 적는다. `heartbeat_at`이 `FULL_TRANSLATION_STALE_SECONDS`
+    (기본 300초)보다 오래된 `RUNNING`(서버 재시작 등)은 조회에서 `STALLED`로 보이고 재요청을 받는다.
+    재요청이 `run_id`를 바꾸므로 이전 실행이 아직 살아 있어도 더는 쓰지 못한다. 차례를 기다리던 작업은
+    시작할 때 `heartbeat_at`을 다시 적는다(`extract`의 `processing_started_at`과 같은 방식). 자동 재시도는
+    없다.
+- 진행 상태(`GET /translations/full/{document_id}`, `POST`의 응답도 같은 형태): `status`
+  (`NOT_STARTED`·`RUNNING`·`STALLED`·`PAUSED`·`COMPLETED`), `target_language`, `stop_code`, `resets_at`,
+  `total`·`done`·`failed`·`pending`, `next_segment_index`, 문단별 `segments[{segment_id, segment_index,
+  status, failure_code}]`. `COMPLETED`는 마지막 요청의 대상 문단을 모두 처리했다는 뜻이라 실패 문단이나
+  (일부 `segment_ids`만 요청했으면) 대기 문단이 남을 수 있다. 번역문은 `GET /documents/{id}/segments`의
+  `translation`으로 읽는다.
+
+| 문단 `failure_code` | 뜻 |
+|---|---|
+| `AI_REFUSED`·`AI_INVALID_RESPONSE` | 그 문단 고유의 실패(거부, 검증 실패). `retry_failed`로 다시 요청할 수 있다 |
+| `AI_UNAVAILABLE`·`AI_TIMEOUT`·`AI_PROVIDER_ERROR` | 공급자 일시 오류·설정 오류 |
+| `SEGMENT_TOO_LONG` | `AI_PARAGRAPH_MAX_CHARS`보다 긴 문단(AI에 보내지 않음) |
+| `INTERNAL_ERROR` | 예상하지 못한 서버 오류(로그에 남는다) |
 
 ### API 계약(OpenAPI 스냅샷)
 
@@ -312,8 +404,9 @@ audience `authenticated`, 만료(`exp`)와 `sub`(UUID) 존재를 검증하고, �
   이 정책은 Supabase 클라이언트처럼 `authenticated` 역할로 접속할 때 적용되며, `anon` 역할은
   아무 행에도 접근하지 못한다.
 - `users`는 `auth.users`를 따라가는 사본이므로 클라이언트는 본인 행을 읽기만 한다.
-- `ai_usage`·`ai_cache`도 클라이언트는 본인 행을 읽기만 한다(사용량 행을 지워 한도를 피하거나 캐시에
-  임의 결과를 넣지 못하게). 쓰기는 서버만 한다.
+- `ai_usage`·`ai_cache`·`full_translation_jobs`도 클라이언트는 본인 행을 읽기만 한다(사용량 행을 지워
+  한도를 피하거나 캐시·진행 상태를 바꾸지 못하게). 쓰기는 서버만 한다. `translations`는 PRD 5.2의 사용자
+  데이터라 `0002`대로 본인 행을 쓸 수 있으며, 클라이언트가 바꾼 행은 본인의 캐시에만 영향을 준다.
 - Alembic의 `alembic_version` 테이블도 RLS를 켜고 `anon`·`authenticated` 권한을 회수한다
   (Supabase Data API로 노출되지 않게).
 - FastAPI는 서비스 롤 또는 테이블 소유자 계정으로 DB에 접속하므로 **RLS를 우회한다.**
@@ -328,7 +421,7 @@ audience `authenticated`, 만료(`exp`)와 `sub`(UUID) 존재를 검증하고, �
 
 ## 스키마와 마이그레이션
 
-- 모델: `app/models.py`(PRD 5.2의 11개 테이블과 AI 사용량·캐시 테이블 2개). 스키마의 원본은 `alembic/versions/`이며
+- 모델: `app/models.py`(PRD 5.2의 11개 테이블, AI 사용량·캐시 테이블 2개, 전체 번역 작업 테이블 1개). 스키마의 원본은 `alembic/versions/`이며
   `tests/test_migrations.py`가 모델과 마이그레이션의 차이를 검사한다.
   - `0001`: 테이블, 외래키, 인덱스, 상태 값 CHECK 제약
   - `0002`: 테이블별 RLS와 정책
@@ -337,6 +430,9 @@ audience `authenticated`, 만료(`exp`)와 `sub`(UUID) 존재를 검증하고, �
   - `0004`: 처리 결과 컬럼 `documents.failure_code`·`failure_message`·`processing_started_at`·
     `published_date`·`title_is_default`·`author_is_default`(기존 행은 `false`: 사용자가 정한 값으로 본다)
   - `0005`: `ai_usage`(AI 요청별 사용량)와 `ai_cache`(사용자별 AI 결과 캐시), 둘 다 RLS(본인 행 읽기만)
+  - `0006`: `translations`의 `cache_key`(`(user_id, cache_key)` UNIQUE)·`prompt_version`·`terms`·`context`,
+    `document_segments.translation_status`(CHECK `DONE`·`FAILED`)·`translation_failure_code`,
+    `full_translation_jobs`(문서당 한 행, RLS 본인 행 읽기만), `ai_usage.no_response`
 - 스키마를 바꿀 때: 모델을 고치고 `uv run alembic revision --autogenerate -m "..."`로 초안을 만든
   뒤 검토해서 커밋한다.
 - `users`에는 `password_hash`가 없다(Supabase Auth가 관리). `users.id`는 Supabase
@@ -365,7 +461,8 @@ Supabase 대체물을 깐 뒤 마이그레이션을 적용한다. 마이그레�
 위 실행 절차(부트스트랩 스크립트 → `alembic upgrade head` → `downgrade base`)를 명령 그대로 돌린다. RLS 테스트는
 Supabase가 요청마다 하듯 `SET LOCAL ROLE authenticated`와 `request.jwt.claims`를 설정하고 쿼리한다.
 
-API 테스트(`test_users.py`, `test_documents.py`, `test_reading_sessions.py`, `test_processing.py`, `test_ai_api.py`)는
+API 테스트(`test_users.py`, `test_documents.py`, `test_reading_sessions.py`, `test_processing.py`, `test_ai_api.py`,
+`test_translations.py`)는
 모듈마다 마이그레이션을 마친 database 하나를 쓰고 테스트마다 새 사용자 id로 데이터를 가른다. 로컬 저장소는 테스트별 임시
 디렉터리를 쓰고, Supabase Storage는 `tests/fake_supabase.py`의 httpx 모킹으로만 검증한다(실제 프로젝트에
 접속하지 않는다).
@@ -374,7 +471,10 @@ AI 테스트도 외부 네트워크를 쓰지 않고 실제 Anthropic API를 부
 `AI_PROVIDER=fake`로 두어 모든 앱이 `FakeProvider`를 쓴다. `test_ai_provider.py`는 `AnthropicProvider`의
 SDK HTTP 계층(`httpx2`)을 `MockTransport`로 바꿔 요청 형태, 정상 응답, 거부, 검증 실패(잘림 포함),
 429·5xx·연결 실패, 4xx, 시간 초과를 흉내 낸다. `test_ai_api.py`는 실제 Postgres에서 분석 API·캐시·사용량·
-일일 한도(동시 요청 포함)를 검증한다.
+일일 한도(동시 요청 포함), 응답 없는 실패의 한도 산입, 동시 호출 상한(`AI_BUSY`)을 검증한다.
+`test_translations.py`는 선택 번역·캐시·조회, 전체 번역(부분 실패와 재요청, 일일 한도 중단과 이어 하기,
+멈춘 작업, 동시 요청, 문단 동시 수 상한)을 검증하고, 요청이 번역을 기다리지 않고 돌아오는지는
+`tests/live_server.py`의 실제 서버로 확인한다.
 
 문서 처리 테스트는 외부 네트워크를 쓰지 않는다.
 

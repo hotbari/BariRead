@@ -255,6 +255,63 @@ def _save_segment(
     return SegmentOutcome(failure_code=failure_code, transient=transient)
 
 
+def _translate(
+    session: Session,
+    provider: AIProvider,
+    gate: AIGate,
+    settings: Settings,
+    run: Run,
+    segment_id: uuid.UUID,
+) -> SegmentOutcome:
+    segment = session.scalar(
+        select(DocumentSegment).where(
+            DocumentSegment.id == segment_id, DocumentSegment.document_id == run.document_id
+        )
+    )
+    if segment is None:
+        # 처리 도중 문서를 재처리해 세그먼트가 바뀌었다.
+        return SegmentOutcome()
+    text, index = segment.original_text, segment.segment_index
+    neighbors = {
+        neighbor_index: neighbor_text
+        for neighbor_index, neighbor_text in session.execute(
+            select(DocumentSegment.segment_index, DocumentSegment.original_text).where(
+                DocumentSegment.document_id == run.document_id,
+                DocumentSegment.segment_index.in_([index - 1, index + 1]),
+            )
+        )
+    }
+    # 공급자를 부르는 동안 트랜잭션을 열어 두지 않는다.
+    session.rollback()
+    if len(text) > settings.ai_paragraph_max_chars:
+        return _save_segment(session, run, segment_id, failure_code=SEGMENT_TOO_LONG)
+    context = build_context(text, 0, len(text), neighbors.get(index - 1), neighbors.get(index + 1))
+    request = build_translation_request(
+        PARAGRAPH_TRANSLATION_PROMPT, context, text, run.target_language
+    )
+    try:
+        output = generate(
+            session,
+            provider,
+            gate,
+            user_id=run.user_id,
+            request=request,
+            daily_limit=settings.ai_daily_request_limit,
+            no_response_allowance=settings.ai_daily_no_response_allowance,
+            wait_seconds=SLOT_WAIT_SECONDS,
+        )
+    except AIDailyLimitError as exc:
+        return SegmentOutcome(stop=Stop("AI_DAILY_LIMIT", exc.resets_at))
+    except AIBusyError as exc:
+        return SegmentOutcome(stop=Stop(exc.code))
+    except SEGMENT_SPECIFIC_ERRORS as exc:
+        return _save_segment(session, run, segment_id, failure_code=exc.code)
+    except AIError as exc:
+        return _save_segment(session, run, segment_id, failure_code=exc.code, transient=True)
+    assert isinstance(output, TranslationOutput)
+    return _save_segment(session, run, segment_id, translation=output.translation)
+
+
 def _translate_segment(
     engine: Engine,
     provider: AIProvider,
@@ -263,61 +320,10 @@ def _translate_segment(
     run: Run,
     segment_id: uuid.UUID,
 ) -> SegmentOutcome:
-    """문단 하나를 번역해 저장한다. 예외를 밖으로 던지지 않는다."""
+    """문단 하나를 번역해 저장한다. 예외를 밖으로 던지지 않는다(다른 문단은 계속한다)."""
     with Session(engine) as session:
         try:
-            segment = session.scalar(
-                select(DocumentSegment).where(
-                    DocumentSegment.id == segment_id,
-                    DocumentSegment.document_id == run.document_id,
-                )
-            )
-            if segment is None:
-                return SegmentOutcome()
-            text = segment.original_text
-            neighbors = {
-                index: text
-                for index, text in session.execute(
-                    select(DocumentSegment.segment_index, DocumentSegment.original_text).where(
-                        DocumentSegment.document_id == run.document_id,
-                        DocumentSegment.segment_index.in_(
-                            [segment.segment_index - 1, segment.segment_index + 1]
-                        ),
-                    )
-                )
-            }
-            # 공급자를 부르는 동안 트랜잭션을 열어 두지 않는다.
-            session.rollback()
-            if len(text) > settings.ai_paragraph_max_chars:
-                return _save_segment(session, run, segment_id, failure_code=SEGMENT_TOO_LONG)
-            context = build_context(
-                text,
-                0,
-                len(text),
-                neighbors.get(segment.segment_index - 1),
-                neighbors.get(segment.segment_index + 1),
-            )
-            request = build_translation_request(
-                PARAGRAPH_TRANSLATION_PROMPT, context, text, run.target_language
-            )
-            output = generate(
-                session,
-                provider,
-                gate,
-                user_id=run.user_id,
-                request=request,
-                daily_limit=settings.ai_daily_request_limit,
-                no_response_allowance=settings.ai_daily_no_response_allowance,
-                wait_seconds=SLOT_WAIT_SECONDS,
-            )
-        except AIDailyLimitError as exc:
-            return SegmentOutcome(stop=Stop("AI_DAILY_LIMIT", exc.resets_at))
-        except AIBusyError as exc:
-            return SegmentOutcome(stop=Stop(exc.code))
-        except SEGMENT_SPECIFIC_ERRORS as exc:
-            return _save_segment(session, run, segment_id, failure_code=exc.code)
-        except AIError as exc:
-            return _save_segment(session, run, segment_id, failure_code=exc.code, transient=True)
+            return _translate(session, provider, gate, settings, run, segment_id)
         except Exception:
             logger.exception("문서 %s 세그먼트 %s 번역 중 예외", run.document_id, segment_id)
             session.rollback()
@@ -329,8 +335,6 @@ def _translate_segment(
                 logger.exception("세그먼트 %s의 실패 상태를 저장하지 못했다", segment_id)
                 session.rollback()
                 return SegmentOutcome(failure_code=INTERNAL_ERROR, transient=True)
-        assert isinstance(output, TranslationOutput)
-        return _save_segment(session, run, segment_id, translation=output.translation)
 
 
 def _translate_all(
