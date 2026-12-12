@@ -36,6 +36,10 @@ DOCUMENT_TYPES = ("PDF", "WEB")
 VOCABULARY_STATUSES = ("NEW", "LEARNING", "MASTERED")
 REVIEW_RATINGS = ("AGAIN", "HARD", "GOOD", "EASY")
 ANNOTATION_TYPES = ("HIGHLIGHT", "NOTE")
+# 전체 번역에서 세그먼트(문단)의 번역 상태. NULL은 아직 번역하지 않음(대기)
+SEGMENT_TRANSLATION_STATUSES = ("DONE", "FAILED")
+# 전체 번역 작업의 상태
+FULL_TRANSLATION_STATUSES = ("RUNNING", "PAUSED", "COMPLETED")
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -161,10 +165,17 @@ class DocumentSegment(Base):
     translation: Mapped[str | None] = mapped_column(Text)
     start_offset: Mapped[int | None] = mapped_column(Integer)
     end_offset: Mapped[int | None] = mapped_column(Integer)
+    # 전체 번역 상태(DONE·FAILED, 대기는 NULL)와 실패 코드. translation은 DONE일 때의 번역문이다.
+    translation_status: Mapped[str | None] = mapped_column(String(16))
+    translation_failure_code: Mapped[str | None] = mapped_column(String(32))
 
     __table_args__ = (
         # 문서 내 순서는 유일하며, 이 제약의 인덱스가 document_id 조회도 맡는다.
         UniqueConstraint("document_id", "segment_index", name="uq_document_segments_order"),
+        CheckConstraint(
+            _in("translation_status", SEGMENT_TRANSLATION_STATUSES),
+            name="ck_document_segments_translation_status",
+        ),
     )
 
 
@@ -187,6 +198,53 @@ class Translation(Base):
     target_language: Mapped[str] = mapped_column(String(16), nullable=False)
     model: Mapped[str | None] = mapped_column(String(100))
     created_at: Mapped[datetime] = _created_at()
+    # 선택 영역 번역의 캐시 키(app/services/translation.py). 사용자·문서·세그먼트·언어쌍·모델·
+    # effort·프롬프트 버전·원문·문맥의 SHA-256
+    cache_key: Mapped[str | None] = mapped_column(String(64))
+    prompt_version: Mapped[str | None] = mapped_column(String(32))
+    # 용어 설명(app.ai.prompts.TermNote 목록)과 번역에 쓴 문맥(app.ai.context.AnalysisContext)
+    terms: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    context: Mapped[Any | None] = mapped_column(JSONB)
+
+    __table_args__ = (
+        # 같은 입력은 사용자마다 한 행. 이 제약의 인덱스가 캐시 조회도 맡는다.
+        UniqueConstraint("user_id", "cache_key", name="uq_translations_user_cache_key"),
+    )
+
+
+class FullTranslationJob(Base):
+    """문서의 전체 번역 작업(PRD 2.4). 문서마다 한 행이며 마지막 요청의 진행 상태를 담는다.
+
+    문단별 결과·상태는 document_segments(translation, translation_status)에 있다. run_id는 지금
+    작업을 맡은 실행의 표시이고, 멈춘 작업(서버 재시작 등)을 다시 요청하면 새 값으로 바뀌어 이전
+    실행이 결과를 쓰지 못한다(app/services/full_translation.py).
+    """
+
+    __tablename__ = "full_translation_jobs"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
+    )
+    target_language: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    # PAUSED의 사유(AI_DAILY_LIMIT 등)와, 일일 한도면 초기화 시각
+    stop_code: Mapped[str | None] = mapped_column(String(32))
+    resets_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 실행이 마지막으로 진행을 기록한 시각. 오래되면 멈춘 작업으로 본다.
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created_at()
+
+    __table_args__ = (
+        UniqueConstraint("document_id", name="uq_full_translation_jobs_document"),
+        CheckConstraint(
+            _in("status", FULL_TRANSLATION_STATUSES), name="ck_full_translation_jobs_status"
+        ),
+    )
 
 
 class Vocabulary(Base):
@@ -305,8 +363,9 @@ class AIUsage(Base):
     """AI 요청 한 번의 사용량(PRD 6.4 토큰 사용량 기록, 사용자별 일일 사용량 제한).
 
     공급자를 부르기 전에 토큰 0으로 넣어 한도 자리를 잡고(app/services/ai.py), 호출이 끝나면 토큰을
-    채운다. 검증 실패 재시도까지 한 요청의 토큰을 합쳐 한 행에 둔다. 캐시 적중은 cache_hit=true,
-    토큰 0으로 남기며 일일 한도에 세지 않는다.
+    채운다. 토큰을 돌려받지 못한 실패는 no_response=true로 남긴다. 검증 실패 재시도까지 한
+    요청의 토큰을 합쳐 한 행에 둔다. 캐시 적중은 cache_hit=true, 토큰 0으로 남기며 일일 한도에
+    세지 않는다.
     """
 
     __tablename__ = "ai_usage"
@@ -315,13 +374,16 @@ class AIUsage(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    # word_analysis, sentence_analysis(app.ai.provider.AIKind)
+    # word_analysis, sentence_analysis, translation, full_translation(app.ai.provider.AIKind)
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
     model: Mapped[str] = mapped_column(String(100), nullable=False)
     input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     cache_hit: Mapped[bool] = mapped_column(Boolean, nullable=False)
     created_at: Mapped[datetime] = _created_at()
+    # 공급자가 토큰을 돌려주지 않은 실패(연결 실패·5xx·시간 초과). 공급자가 처리·청구했을 수
+    # 있으므로 지우지 않고 남겨, 하루 허용분(AI_DAILY_NO_RESPONSE_ALLOWANCE)을 넘으면 한도에 센다.
+    no_response: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
 
     __table_args__ = (
         CheckConstraint("input_tokens >= 0 AND output_tokens >= 0", name="ck_ai_usage_tokens"),

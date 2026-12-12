@@ -3,6 +3,7 @@ from typing import Any
 from fastapi import Request
 from pydantic import BaseModel
 
+from app.ai.gate import AIGate
 from app.ai.provider import AIProvider
 from app.storage import Storage
 
@@ -25,3 +26,8 @@ def get_storage(request: Request) -> Storage:
 def get_ai_provider(request: Request) -> AIProvider:
     """create_app이 설정(AI_PROVIDER)대로 만들어 둔 AI 공급자."""
     return request.app.state.ai_provider
+
+
+def get_ai_gate(request: Request) -> AIGate:
+    """create_app이 만든 프로세스 단위 동시 AI 호출 상한."""
+    return request.app.state.ai_gate

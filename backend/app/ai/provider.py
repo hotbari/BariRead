@@ -12,8 +12,9 @@ from pydantic import BaseModel, ValidationError
 
 from app.ai.errors import AIInvalidResponseError
 
-# AI 호출 종류. 사용량 기록(ai_usage.kind)과 캐시 키에 쓴다.
-AIKind = Literal["word_analysis", "sentence_analysis"]
+# AI 호출 종류. 사용량 기록(ai_usage.kind)과 캐시 키에 쓴다. translation은 선택 영역 번역,
+# full_translation은 전체 번역의 문단 하나다.
+AIKind = Literal["word_analysis", "sentence_analysis", "translation", "full_translation"]
 
 
 @dataclass(frozen=True)

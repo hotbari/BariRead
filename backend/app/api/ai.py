@@ -3,8 +3,9 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.ai.gate import AIGate
 from app.ai.provider import AIKind, AIProvider
-from app.api.common import NOT_FOUND, ErrorDetail, get_ai_provider
+from app.api.common import NOT_FOUND, ErrorDetail, get_ai_gate, get_ai_provider
 from app.auth import CurrentUser, get_current_user
 from app.config import Settings, get_settings
 from app.db import get_session
@@ -46,7 +47,8 @@ ANALYSIS_RESPONSES: dict[int | str, dict[str, Any]] = {
     },
     503: {
         "model": AIErrorDetail,
-        "description": "AI 공급자 일시 오류(AI_UNAVAILABLE). Retry-After가 있을 수 있다",
+        "description": "AI 공급자 일시 오류(AI_UNAVAILABLE, Retry-After가 있을 수 있다) 또는 동시 "
+        "AI 호출 상한 초과(AI_BUSY, Retry-After 포함). 둘 다 재시도 가능",
     },
     504: {"model": AIErrorDetail, "description": "AI 응답 시간 초과(AI_TIMEOUT)"},
 }
@@ -59,6 +61,7 @@ def _analyze(
     user: CurrentUser,
     session: Session,
     provider: AIProvider,
+    gate: AIGate,
     settings: Settings,
 ) -> service.Analysis:
     if len(body.selected_text) > max_chars:
@@ -76,11 +79,13 @@ def _analyze(
     return service.analyze(
         session,
         provider,
+        gate,
         user_id=user.id,
         kind=kind,
         selection=selection,
         effort=settings.ai_effort,
         daily_limit=settings.ai_daily_request_limit,
+        no_response_allowance=settings.ai_daily_no_response_allowance,
     )
 
 
@@ -99,6 +104,7 @@ def analyze_word(
     user: Annotated[CurrentUser, Depends(get_current_user)],
     session: Annotated[Session, Depends(get_session)],
     provider: Annotated[AIProvider, Depends(get_ai_provider)],
+    gate: Annotated[AIGate, Depends(get_ai_gate)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> WordAnalysisRead:
     """선택한 단어 하나를 문맥과 함께 분석한다(PRD 2.3 단어 선택).
@@ -107,7 +113,7 @@ def analyze_word(
     AI를 부르지 않는다.
     """
     analysis = _analyze(
-        "word_analysis", body, settings.ai_word_max_chars, user, session, provider, settings
+        "word_analysis", body, settings.ai_word_max_chars, user, session, provider, gate, settings
     )
     return WordAnalysisRead(**analysis.output.model_dump(), **_info(body, analysis))
 
@@ -118,6 +124,7 @@ def analyze_sentence(
     user: Annotated[CurrentUser, Depends(get_current_user)],
     session: Annotated[Session, Depends(get_session)],
     provider: Annotated[AIProvider, Depends(get_ai_provider)],
+    gate: Annotated[AIGate, Depends(get_ai_gate)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> SentenceAnalysisRead:
     """선택한 문장(문장 일부·여러 문장도 된다)을 번역하고 분석한다(PRD 2.3 문장 선택)."""
@@ -128,6 +135,7 @@ def analyze_sentence(
         user,
         session,
         provider,
+        gate,
         settings,
     )
     return SentenceAnalysisRead(**analysis.output.model_dump(), **_info(body, analysis))
@@ -140,7 +148,7 @@ def read_usage(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> AIUsageRead:
     """본인의 오늘(UTC) AI 사용량과 한도, 초기화 시각."""
-    usage = service.get_daily_usage(session, user.id)
+    usage = service.get_daily_usage(session, user.id, settings.ai_daily_no_response_allowance)
     limit = settings.ai_daily_request_limit
     return AIUsageRead(
         day=usage.day,

@@ -88,6 +88,11 @@ SEED_STATEMENTS = [
         "result) VALUES (%(user)s, %(documents)s, 'word_analysis', %(title)s, 'm', 'v1', '{}') "
         "RETURNING id",
     ),
+    (
+        "full_translation_jobs",
+        "INSERT INTO full_translation_jobs (user_id, document_id, target_language, status) "
+        "VALUES (%(user)s, %(documents)s, 'ko', 'COMPLETED') RETURNING id",
+    ),
 ]
 
 
@@ -197,24 +202,35 @@ AI_TABLE_INSERTS = {
     "ai_cache": "INSERT INTO ai_cache (user_id, document_id, kind, cache_key, model, "
     "prompt_version, result) "
     "VALUES (%(user_a)s, %(documents_a)s, 'word_analysis', 'k', 'm', 'v1', '{}')",
+    "full_translation_jobs": "INSERT INTO full_translation_jobs "
+    "(user_id, document_id, target_language, status) "
+    "VALUES (%(user_a)s, %(documents_a)s, 'ja', 'RUNNING')",
+}
+# 테이블별로 클라이언트가 바꿔 보려는 열과 시드 값
+AI_TABLE_COLUMNS = {
+    "ai_usage": ("kind", "word_analysis"),
+    "ai_cache": ("kind", "word_analysis"),
+    "full_translation_jobs": ("status", "COMPLETED"),
 }
 
 
 @pytest.mark.parametrize("table", sorted(AI_TABLES))
 def test_ai_tables_are_read_only_for_clients(seeded: Seed, table: str) -> None:
-    # 사용량·캐시는 서버만 쓴다. 본인 행이라도 지워 한도를 피하거나 캐시를 바꾸지 못한다.
+    # 사용량·캐시·전체 번역 작업은 서버만 쓴다. 본인 행이라도 지워 한도를 피하거나 캐시·진행
+    # 상태를 바꾸지 못한다.
     own = seeded.rows["a"][table]
+    column, value = AI_TABLE_COLUMNS[table]
     with as_role(seeded.dsn, USER_A) as conn:
         assert keys(conn, table) == {own}
-        assert conn.execute(f"UPDATE {table} SET kind = 'x' WHERE id = %s", (own,)).rowcount == 0
+        update = f"UPDATE {table} SET {column} = 'x' WHERE id = %s"
+        assert conn.execute(update, (own,)).rowcount == 0
         assert conn.execute(f"DELETE FROM {table} WHERE id = %s", (own,)).rowcount == 0
     with as_role(seeded.dsn, USER_A) as conn:
         with pytest.raises(psycopg.errors.InsufficientPrivilege, match="row-level security"):
             conn.execute(AI_TABLE_INSERTS[table], seeded.params())
     with psycopg.connect(seeded.dsn) as conn:
-        assert conn.execute(f"SELECT kind FROM {table} WHERE id = %s", (own,)).fetchone() == (
-            "word_analysis",
-        )
+        select = f"SELECT {column} FROM {table} WHERE id = %s"
+        assert conn.execute(select, (own,)).fetchone() == (value,)
 
 
 @pytest.mark.parametrize(
@@ -388,4 +404,4 @@ def test_clients_cannot_touch_alembic_version(seeded: Seed, role: str, sql: str)
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute(sql)
     with psycopg.connect(seeded.dsn) as conn:
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0005",)
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0006",)

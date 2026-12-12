@@ -17,7 +17,7 @@ from pydantic import (
 )
 
 from app.ai.context import AnalysisContext
-from app.ai.prompts import SentenceAnalysis, WordAnalysis
+from app.ai.prompts import SentenceAnalysis, TermNote, WordAnalysis
 from app.extraction import FailureCode
 
 NUL_MESSAGE = "NUL 문자(\\u0000)는 쓸 수 없다"
@@ -214,9 +214,14 @@ class AnalysisRequest(BaseModel):
         AfterValidator(reject_nul),
     ]
     start_offset: int = Field(
-        ge=0, description="세그먼트 original_text 안의 선택 시작 위치(유니코드 코드 포인트)"
+        ge=0,
+        description="세그먼트 original_text 안의 선택 시작 위치. 유니코드 코드 포인트(Python "
+        "문자열 인덱스) 기준이며 JavaScript 문자열 인덱스(UTF-16 코드 단위)와는 BMP 밖 글자(이모지 "
+        "등)가 있으면 다르므로 클라이언트가 변환해 보낸다",
     )
-    end_offset: int = Field(gt=0, description="선택 끝 위치(포함하지 않음)")
+    end_offset: int = Field(
+        gt=0, description="선택 끝 위치(포함하지 않음). start_offset과 같은 코드 포인트 기준"
+    )
     target_language: TargetLanguage = "ko"
 
     @model_validator(mode="after")
@@ -249,7 +254,10 @@ class AIUsageRead(BaseModel):
     """본인의 오늘(UTC) AI 사용량."""
 
     day: date = Field(description="UTC 날짜")
-    request_count: int = Field(description="오늘 AI 호출 수(캐시 적중 제외). 한도에 센다")
+    request_count: int = Field(
+        description="오늘 한도에 센 AI 호출 수. 캐시 적중은 빼고, 공급자가 응답하지 않은 실패는 "
+        "하루 AI_DAILY_NO_RESPONSE_ALLOWANCE번을 넘는 만큼만 센다"
+    )
     request_limit: int = Field(description="하루 AI 호출 한도(AI_DAILY_REQUEST_LIMIT)")
     remaining: int
     cache_hits: int = Field(description="캐시에서 돌려준 요청 수(한도에 세지 않는다)")
@@ -263,7 +271,12 @@ class AIErrorDetail(BaseModel):
 
     detail: str
     code: Literal[
-        "AI_INVALID_RESPONSE", "AI_REFUSED", "AI_UNAVAILABLE", "AI_TIMEOUT", "AI_PROVIDER_ERROR"
+        "AI_INVALID_RESPONSE",
+        "AI_REFUSED",
+        "AI_UNAVAILABLE",
+        "AI_TIMEOUT",
+        "AI_PROVIDER_ERROR",
+        "AI_BUSY",
     ]
     retryable: bool
 
@@ -275,3 +288,133 @@ class AIDailyLimitDetail(BaseModel):
     code: Literal["AI_DAILY_LIMIT"]
     retryable: bool
     resets_at: datetime
+
+
+class TranslationRequest(AnalysisRequest):
+    """선택 영역 번역 요청. 문맥(선택 문장과 앞뒤 문장)은 서버가 세그먼트에서 만든다."""
+
+
+class TranslationRead(BaseModel):
+    """저장된 번역. 원문(source_text)과 번역문(translated_text)을 함께 담는다."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    document_id: uuid.UUID | None
+    segment_id: uuid.UUID | None = Field(
+        description="번역한 세그먼트. 문서를 재처리해 세그먼트가 바뀌면 null"
+    )
+    source_text: str = Field(description="번역한 원문(선택 텍스트, 앞뒤 공백 제거)")
+    translated_text: str = Field(
+        description="번역문. 전문 용어는 번역어 뒤 괄호에 원문 표기를 둔다"
+    )
+    source_language: str = Field(description="원문 언어(BCP 47). 감지하지 않으면 und")
+    target_language: str
+    terms: list[TermNote] = Field(description="전문 용어 설명. 없으면 빈 배열")
+    context: AnalysisContext | None = Field(description="번역에 쓴 문맥(서버가 만든 앞뒤 문장)")
+    model: str | None = Field(description="번역한 모델")
+    ai_generated: bool = Field(
+        default=True, description="항상 true. AI가 만든 번역이다(PRD 12장 원칙 6)"
+    )
+    created_at: datetime
+
+
+class TranslationResult(TranslationRead):
+    """선택 영역 번역 응답."""
+
+    cached: bool = Field(description="같은 입력의 저장된 번역을 돌려줬으면 true(AI를 부르지 않음)")
+
+
+class TranslationPage(BaseModel):
+    items: list[TranslationRead]
+    total: int = Field(description="필터에 맞는 본인 번역 수")
+
+
+class FullTranslationRequest(BaseModel):
+    """전체 번역 요청. 기본은 아직 번역하지 않은(PENDING) 문단을 모두 번역한다.
+
+    retry_failed와 segment_ids는 함께 쓸 수 없다. 이미 번역된(DONE) 문단은 어떤 경우에도 다시
+    번역하지 않는다.
+    """
+
+    document_id: uuid.UUID
+    target_language: TargetLanguage = Field(
+        default="ko",
+        description="목표 언어. 이전 요청과 다르면 이전 번역을 모두 지우고 처음부터 번역한다",
+    )
+    retry_failed: bool = Field(
+        default=False, description="true면 실패(FAILED) 문단만 다시 번역한다"
+    )
+    segment_ids: list[uuid.UUID] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=1000,
+        description="이 세그먼트들만 번역한다(DONE은 건너뛴다). 이 문서의 세그먼트가 아니면 422",
+    )
+
+    @model_validator(mode="after")
+    def one_selector(self) -> "FullTranslationRequest":
+        if self.retry_failed and self.segment_ids is not None:
+            raise ValueError("retry_failed와 segment_ids는 함께 쓸 수 없다")
+        return self
+
+
+SegmentTranslationFailure = Literal[
+    "AI_REFUSED",
+    "AI_INVALID_RESPONSE",
+    "AI_UNAVAILABLE",
+    "AI_TIMEOUT",
+    "AI_PROVIDER_ERROR",
+    "SEGMENT_TOO_LONG",
+    "INTERNAL_ERROR",
+]
+
+
+class SegmentTranslationState(BaseModel):
+    segment_id: uuid.UUID
+    segment_index: int
+    status: Literal["PENDING", "DONE", "FAILED"] = Field(
+        description="PENDING: 아직 번역하지 않음, DONE: 번역됨(segments API의 translation), "
+        "FAILED: 실패(failure_code)"
+    )
+    failure_code: SegmentTranslationFailure | None = Field(
+        description="FAILED일 때의 사유. SEGMENT_TOO_LONG은 AI_PARAGRAPH_MAX_CHARS보다 긴 문단"
+    )
+
+
+class FullTranslationStatus(BaseModel):
+    """문서의 전체 번역 진행 상태. 번역문은 GET /documents/{id}/segments의 translation에 있다."""
+
+    document_id: uuid.UUID
+    status: Literal["NOT_STARTED", "RUNNING", "STALLED", "PAUSED", "COMPLETED"] = Field(
+        description="NOT_STARTED: 요청한 적 없음, RUNNING: 진행 중, STALLED: 진행 기록이 "
+        "FULL_TRANSLATION_STALE_SECONDS 넘게 없는 작업(서버 재시작 등, 다시 요청하면 이어간다), "
+        "PAUSED: stop_code 사유로 멈춤(남은 문단은 PENDING), COMPLETED: 마지막 요청의 대상 문단을 "
+        "모두 처리함(실패 문단이 있을 수 있다)"
+    )
+    target_language: str | None = Field(description="번역 언어. NOT_STARTED면 null")
+    stop_code: (
+        Literal[
+            "AI_DAILY_LIMIT",
+            "AI_BUSY",
+            "AI_UNAVAILABLE",
+            "AI_TIMEOUT",
+            "AI_PROVIDER_ERROR",
+            "INTERNAL_ERROR",
+        ]
+        | None
+    ) = Field(
+        description="PAUSED의 사유. AI_DAILY_LIMIT은 일일 한도(resets_at 이후 같은 요청으로 이어서 "
+        "번역), 나머지는 공급자 장애·혼잡(잠시 뒤 같은 요청으로 이어서 번역)"
+    )
+    resets_at: datetime | None = Field(
+        description="stop_code가 AI_DAILY_LIMIT일 때 한도 초기화 시각"
+    )
+    total: int
+    done: int
+    failed: int
+    pending: int
+    next_segment_index: int | None = Field(
+        description="중단 지점: 아직 번역하지 않은 첫 문단의 segment_index. 없으면 null"
+    )
+    segments: list[SegmentTranslationState] = Field(description="segment_index 순")
