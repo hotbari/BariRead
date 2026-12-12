@@ -3,14 +3,21 @@
 import "pdfjs-dist/web/pdf_viewer.css";
 
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { ReadingFooter } from "@/components/reader/reading-footer";
+import { SegmentTranslation } from "@/components/reader/segment-translation";
+import { SelectionActions } from "@/components/reader/selection-actions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import type { AnalysisController } from "@/hooks/use-analysis";
+import type { FullTranslationController } from "@/hooks/use-full-translation";
 import type { ReadingProgress } from "@/hooks/use-reading-progress";
+import type { SegmentsState } from "@/hooks/use-segments";
+import { useTextSelection } from "@/hooks/use-text-selection";
 import { fetchDocumentFile, type DocumentRead } from "@/lib/api/documents";
 import { loadPdfjs } from "@/lib/pdfjs";
+import { resolvePdfSelection } from "@/lib/selection-dom";
 
 type PdfDocument = import("pdfjs-dist").PDFDocumentProxy;
 type LoadState = { phase: "loading" } | { phase: "error" } | { phase: "ready"; pdf: PdfDocument };
@@ -18,11 +25,20 @@ type LoadState = { phase: "loading" } | { phase: "error" } | { phase: "ready"; p
 /** 화면 폭에 맞추되 너무 커지지 않게 하는 상한(PDF 포인트 폭 대비 배율) */
 const MAX_SCALE = 2;
 
+interface PdfReaderProps {
+  document: DocumentRead;
+  progress: ReadingProgress;
+  segments: SegmentsState;
+  analysis: AnalysisController;
+  translation: FullTranslationController;
+}
+
 /**
  * PDF 원본(`/file`)을 PDF.js로 한 페이지씩 그린다. 캔버스 위에 텍스트 레이어를 얹어 글자를 선택할 수 있다.
- * 위치는 페이지 번호로 저장·복원한다.
+ * 위치는 페이지 번호로 저장·복원한다. 선택한 글은 그 페이지의 세그먼트에서 찾아 분석 패널로 보내고,
+ * 문단 번역은 페이지 아래의 문단 목록에 보여 준다(PDF는 캔버스라 문단 사이에 끼울 수 없다).
  */
-export function PdfReader({ document: doc, progress }: { document: DocumentRead; progress: ReadingProgress }) {
+export function PdfReader({ document: doc, progress, segments, analysis, translation }: PdfReaderProps) {
   const [state, setState] = useState<LoadState>({ phase: "loading" });
   const [page, setPage] = useState<number | null>(null);
   const [width, setWidth] = useState(0);
@@ -30,6 +46,13 @@ export function PdfReader({ document: doc, progress }: { document: DocumentRead;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textRef = useRef<HTMLDivElement>(null);
   const [pageSize, setPageSize] = useState<{ width: number; height: number; scale: number } | null>(null);
+  const pageSegments = useMemo(
+    () => segments.segments.filter((segment) => segment.page_number === page),
+    [segments.segments, page],
+  );
+  const { selection, dismiss } = useTextSelection((range, current) =>
+    textRef.current ? resolvePdfSelection(range, current.toString(), textRef.current, pageSegments) : null,
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -163,6 +186,26 @@ export function PdfReader({ document: doc, progress }: { document: DocumentRead;
           <div ref={textRef} className="textLayer" />
         </div>
       </div>
+      {selection && (
+        <SelectionActions
+          selection={selection}
+          onAction={(kind) => {
+            analysis.run({ kind, selection });
+            dismiss();
+          }}
+        />
+      )}
+      {pageSegments.length > 0 && (translation.showAll || pageSegments.some((segment) => segment.translation)) && (
+        <section aria-label="이 페이지의 문단 번역" className="mt-4 flex flex-col gap-4 pb-8">
+          <h2 className="text-sm font-semibold">이 페이지의 문단 번역</h2>
+          {pageSegments.map((segment) => (
+            <div key={segment.id} className="flex flex-col gap-2">
+              <p className="line-clamp-4 text-sm text-muted-foreground [overflow-wrap:anywhere]">{segment.original_text}</p>
+              <SegmentTranslation segment={segment} translation={translation} />
+            </div>
+          ))}
+        </section>
+      )}
       <ReadingFooter percent={page / numPages}>
         <div className="flex items-center gap-2">
           <Button

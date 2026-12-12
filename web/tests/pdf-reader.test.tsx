@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
   const renders: number[] = [];
@@ -36,9 +36,9 @@ vi.mock("@/lib/api/documents", async (importOriginal) => ({
   fetchDocumentFile,
 }));
 
-import { PdfReader } from "@/components/reader/pdf-reader";
+import { idleAnalysis, idleTranslation, PdfReaderHarness as PdfReader } from "./reader-harness";
 import type { ReadingProgress } from "@/hooks/use-reading-progress";
-import type { DocumentRead } from "@/lib/api/documents";
+import type { DocumentRead, SegmentRead } from "@/lib/api/documents";
 
 const doc: DocumentRead = {
   id: "d1",
@@ -161,5 +161,117 @@ describe("PdfReader", () => {
     unmount();
 
     expect(mocks.destroy).toHaveBeenCalled();
+  });
+});
+
+describe("PdfReader 텍스트 선택·문단 번역", () => {
+  const segment = (i: number, page: number, text: string, translation: string | null = null): SegmentRead => ({
+    id: `s${i}`,
+    segment_index: i,
+    page_number: page,
+    original_text: text,
+    translation,
+    start_offset: null,
+    end_offset: null,
+  });
+  const segments = [
+    segment(0, 1, "Intro on the first page."),
+    segment(1, 1, "The quick  brown\nfox jumps over the lazy dog."),
+    segment(2, 2, "Only on page two."),
+  ];
+
+  /** PDF.js 텍스트 레이어처럼 줄마다 따로 쪼갠 span을 넣고 그 안의 글을 고른다 */
+  function selectInLayer(lines: string[], from: [number, number], to: [number, number]) {
+    const layer = document.querySelector(".textLayer")!;
+    layer.replaceChildren(
+      ...lines.map((line) => {
+        const span = document.createElement("span");
+        span.textContent = line;
+        return span;
+      }),
+    );
+    const range = document.createRange();
+    range.setStart(layer.children[from[0]].firstChild!, from[1]);
+    range.setEnd(layer.children[to[0]].firstChild!, to[1]);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    // 브라우저의 Selection.toString()은 줄 사이에 줄바꿈을 넣는다.
+    vi.spyOn(selection, "toString").mockReturnValue(
+      lines.slice(from[0], to[0] + 1).map((line, i, all) => line.slice(i === 0 ? from[1] : 0, i === all.length - 1 ? to[1] : undefined)).join("\n"),
+    );
+    document.dispatchEvent(new Event("selectionchange"));
+  }
+
+  afterEach(() => {
+    window.getSelection()?.removeAllRanges();
+    vi.restoreAllMocks();
+  });
+
+  it("텍스트 레이어에서 고른 글을 현재 페이지의 세그먼트에서 찾아 오프셋과 함께 분석을 요청한다", async () => {
+    const analysis = idleAnalysis();
+    const user = userEvent.setup();
+    render(<PdfReader document={doc} progress={progressOf()} segments={segments} analysis={analysis} translation={idleTranslation()} />);
+    await screen.findByText("/ 5");
+    await act(async () => {});
+
+    selectInLayer(["The quick", "brown fox jumps"], [0, 4], [1, 9]);
+    const bar = await screen.findByRole("toolbar", { name: "선택 영역 작업" });
+    expect(Array.from(bar.querySelectorAll("button"), (b) => b.textContent)).toEqual(["문장 분석", "번역"]);
+    expect(analysis.run).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "문장 분석" }));
+
+    // original_text의 "quick  brown\nfox": 공백 두 칸·줄바꿈이 달라도 서버 원문 위치로 보낸다.
+    expect(analysis.run).toHaveBeenCalledWith({
+      kind: "sentence",
+      selection: expect.objectContaining({ segmentId: "s1", text: "quick  brown\nfox", startOffset: 4, endOffset: 20 }),
+    });
+  });
+
+  it("한 단어를 고르면 단어 분석을 제공한다", async () => {
+    render(<PdfReader document={doc} progress={progressOf()} segments={segments} analysis={idleAnalysis()} translation={idleTranslation()} />);
+    await screen.findByText("/ 5");
+    await act(async () => {});
+
+    selectInLayer(["The quick brown fox"], [0, 4], [0, 9]);
+
+    const bar = await screen.findByRole("toolbar");
+    expect(Array.from(bar.querySelectorAll("button"), (b) => b.textContent)).toEqual(["단어 분석"]);
+  });
+
+  it("현재 페이지 세그먼트에 없는 글(다른 페이지의 글)은 액션 바를 띄우지 않는다", async () => {
+    render(<PdfReader document={doc} progress={progressOf()} segments={segments} analysis={idleAnalysis()} translation={idleTranslation()} />);
+    await screen.findByText("/ 5");
+    await act(async () => {});
+
+    selectInLayer(["Only on page two."], [0, 0], [0, 4]);
+    await new Promise((r) => setTimeout(r, 400));
+
+    expect(screen.queryByRole("toolbar")).toBeNull();
+  });
+
+  it("번역이 없으면 문단 목록을 만들지 않고, 번역이 있으면 페이지 아래에 원문 문단과 번역을 짝지어 보여 준다", async () => {
+    const translated = [segment(0, 1, "Intro on the first page.", "첫 페이지 소개."), segments[1], segments[2]];
+    const plain = render(<PdfReader document={doc} progress={progressOf()} segments={segments} analysis={idleAnalysis()} translation={idleTranslation()} />);
+    await screen.findByText("/ 5");
+    expect(screen.queryByRole("region", { name: "이 페이지의 문단 번역" })).toBeNull();
+    plain.unmount();
+
+    render(
+      <PdfReader
+        document={doc}
+        progress={progressOf()}
+        segments={translated}
+        analysis={idleAnalysis()}
+        translation={idleTranslation({ showAll: true, isOpen: () => true })}
+      />,
+    );
+    await screen.findByText("/ 5");
+
+    const list = screen.getByRole("region", { name: "이 페이지의 문단 번역" });
+    expect(list.textContent).toContain("Intro on the first page.");
+    expect(list.textContent).toContain("첫 페이지 소개.");
+    expect(list.textContent).not.toContain("Only on page two."); // 다른 페이지 문단
   });
 });

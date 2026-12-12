@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 export function ReadingFooter({ percent, children }: { percent: number; children?: ReactNode }) {
   const value = Math.round(Math.min(Math.max(percent, 0), 1) * 100);
   return (
-    <div className="sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-[5] -mx-4 border-t bg-background/95 px-4 py-2 backdrop-blur md:bottom-0 md:-mx-10 md:px-10">
+    <div className="sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-[5] -mx-4 border-t bg-background/95 px-4 py-2 backdrop-blur md:bottom-0 md:-mx-10 md:px-10 lg:mr-0 lg:pr-0">
       <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-x-4 gap-y-2">
         {children}
         <div className="flex min-w-32 flex-1 items-center gap-3">

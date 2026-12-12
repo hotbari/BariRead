@@ -107,6 +107,18 @@ describe("apiFetch", () => {
     expect((withoutBody as ApiError).body).toBeUndefined();
   });
 
+  it("Retry-After 헤더(초)는 ApiError.retryAfter로 담고, 없거나 숫자가 아니면 undefined", async () => {
+    getSession.mockResolvedValue({ data: { session: null } });
+    fetchMock.mockResolvedValueOnce(new Response("{}", { status: 503, headers: { "Retry-After": "7" } }));
+    fetchMock.mockResolvedValueOnce(new Response("{}", { status: 503, headers: { "Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT" } }));
+    fetchMock.mockResolvedValueOnce(new Response("{}", { status: 503 }));
+
+    const errors: ApiError[] = [];
+    for (let i = 0; i < 3; i++) errors.push((await apiFetch("/x").catch((e: unknown) => e)) as ApiError);
+
+    expect(errors.map((e) => e.retryAfter)).toEqual([7, undefined, undefined]);
+  });
+
   it("204 응답은 본문 없이 undefined로 돌려준다", async () => {
     getSession.mockResolvedValue({ data: { session: null } });
     fetchMock.mockResolvedValue(new Response(null, { status: 204 }));

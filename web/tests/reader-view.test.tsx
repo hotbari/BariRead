@@ -17,6 +17,15 @@ vi.mock("@/lib/api/reading", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/reading")>()),
   ...reading,
 }));
+const translations = vi.hoisted(() => ({ getFullTranslation: vi.fn() }));
+vi.mock("@/lib/api/translations", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/translations")>()),
+  ...translations,
+}));
+vi.mock("@/lib/api/ai", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/ai")>()),
+  getAiUsage: vi.fn().mockRejectedValue(new Error("사용량은 이 테스트의 관심사가 아니다")),
+}));
 vi.mock("@/components/reader/pdf-reader", () => ({ PdfReader: () => <div>pdf-reader</div> }));
 
 import { ReaderView } from "@/components/reader/reader-view";
@@ -36,7 +45,8 @@ const doc = (overrides: Partial<DocumentRead> = {}): DocumentRead => ({
 
 beforeEach(() => {
   vi.useFakeTimers();
-  [...Object.values(api), ...Object.values(reading)].forEach((fn) => fn.mockReset());
+  [...Object.values(api), ...Object.values(reading), ...Object.values(translations)].forEach((fn) => fn.mockReset());
+  translations.getFullTranslation.mockResolvedValue({ status: "NOT_STARTED", segments: [], total: 0, done: 0, failed: 0, pending: 0 });
   api.listSegments.mockResolvedValue({ items: [], total: 0 });
   reading.createReadingSession.mockResolvedValue({ id: "s1" });
   reading.getReadingPosition.mockResolvedValue(null);

@@ -7,7 +7,7 @@ vi.mock("@/lib/api/documents", async (importOriginal) => ({
   ...api,
 }));
 
-import { WebReader } from "@/components/reader/web-reader";
+import { WebReaderHarness as WebReader } from "./reader-harness";
 import type { DocumentRead, SegmentRead } from "@/lib/api/documents";
 import type { ReadingProgress } from "@/hooks/use-reading-progress";
 
@@ -70,7 +70,7 @@ describe("WebReader", () => {
     render(<WebReader document={document_()} progress={progressOf()} />);
 
     const paragraphs = await screen.findAllByText(/Paragraph/);
-    expect(paragraphs.map((p) => [p.textContent, p.getAttribute("data-segment-index")])).toEqual([
+    expect(paragraphs.map((p) => [p.textContent, p.closest("[data-segment-index]")?.getAttribute("data-segment-index")])).toEqual([
       ["Paragraph 0.", "0"],
       ["Paragraph 1.", "1"],
     ]);

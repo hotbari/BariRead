@@ -4,10 +4,15 @@ import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
+import { AnalysisPanel } from "@/components/reader/analysis-panel";
 import { PdfReader } from "@/components/reader/pdf-reader";
+import { TranslationToolbar } from "@/components/reader/translation-toolbar";
 import { WebReader } from "@/components/reader/web-reader";
 import { Badge } from "@/components/ui/badge";
+import { useAnalysis } from "@/hooks/use-analysis";
+import { useFullTranslation } from "@/hooks/use-full-translation";
 import { useReadingProgress } from "@/hooks/use-reading-progress";
+import { useSegments } from "@/hooks/use-segments";
 import { useVisiblePolling } from "@/hooks/use-visible-polling";
 import { ApiError } from "@/lib/api/client";
 import { getDocument, type DocumentRead } from "@/lib/api/documents";
@@ -71,29 +76,33 @@ function BackLink() {
 
 function ReaderBody({ document }: { document: DocumentRead }) {
   const progress = useReadingProgress(document.id);
+  const segments = useSegments(document);
+  const analysis = useAnalysis(document.id);
+  // 번역은 본문 처리가 끝난(READY) 문서만 요청할 수 있다. 상태 읽기는 번역 요청이 아니므로 열 때 한 번 한다.
+  const translation = useFullTranslation(document.id, document.status === "READY", segments.reload);
+  const sheetOpen = analysis.state.phase !== "idle";
+  const readerProps = { document, progress, segments, analysis, translation };
 
   return (
     <div className="flex flex-col gap-4">
       <BackLink />
-      <div className="grid gap-6 lg:grid-cols-[13rem_minmax(0,1fr)]">
-        {/* PC 좌측: 문서 정보. 목차·페이지 이동은 하단 막대에 있고, 우측 분석 패널 자리는 Week 3에서 채운다. */}
-        <aside aria-label="문서 정보" className="flex flex-col gap-3 lg:sticky lg:top-10 lg:self-start">
-          <h1 className="text-xl font-semibold [overflow-wrap:anywhere]">{document.title}</h1>
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="outline">{TYPE_LABELS[document.document_type] ?? document.document_type}</Badge>
-            <Badge variant={document.status === "FAILED" ? "destructive" : "secondary"}>
-              {STATUS_LABELS[document.status] ?? document.status}
-            </Badge>
-          </div>
-          {document.author && <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{document.author}</p>}
-        </aside>
-        <article aria-label="원문" className="min-w-0">
-          {document.document_type === "PDF" ? (
-            <PdfReader document={document} progress={progress} />
-          ) : (
-            <WebReader document={document} progress={progress} />
-          )}
+      <header aria-label="문서 정보" className="flex flex-col gap-3">
+        <h1 className="text-xl font-semibold [overflow-wrap:anywhere]">{document.title}</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="outline">{TYPE_LABELS[document.document_type] ?? document.document_type}</Badge>
+          <Badge variant={document.status === "FAILED" ? "destructive" : "secondary"}>
+            {STATUS_LABELS[document.status] ?? document.status}
+          </Badge>
+          {document.author && <span className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{document.author}</span>}
+        </div>
+        {document.status === "READY" && <TranslationToolbar translation={translation} />}
+      </header>
+      {/* PC: 원문 중앙 + 우측 분석 패널(좌측 목차는 아직 없다). 모바일: 패널은 하단 시트로 뜨므로 시트 높이만큼 아래 여백을 둬 선택한 글을 시트 위로 올릴 수 있게 한다. */}
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+        <article aria-label="원문" className={sheetOpen ? "min-w-0 max-lg:pb-[50dvh]" : "min-w-0"}>
+          {document.document_type === "PDF" ? <PdfReader {...readerProps} /> : <WebReader {...readerProps} />}
         </article>
+        <AnalysisPanel controller={analysis} />
       </div>
     </div>
   );
