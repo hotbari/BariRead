@@ -4,9 +4,10 @@ import { Loader, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 
 import { SentenceAnalysisView, TranslationView, WordAnalysisView } from "@/components/reader/analysis-results";
+import { SaveWordSection } from "@/components/reader/save-word";
 import { Button } from "@/components/ui/button";
 import { useAiUsage } from "@/hooks/use-ai-usage";
-import type { AnalysisController, AnalysisKind } from "@/hooks/use-analysis";
+import { toSelectionRequest, type AnalysisController, type AnalysisKind } from "@/hooks/use-analysis";
 import { useIsPast } from "@/hooks/use-is-past";
 import { describeAiError } from "@/lib/api/ai";
 import { formatResetTime } from "@/lib/format-time";
@@ -76,7 +77,7 @@ function ErrorView({ error, onRetry }: { error: unknown; onRetry: () => void }) 
  * 선택 영역 분석 패널. PC(lg 이상)에서는 원문 오른쪽 열에 고정되고, 모바일에서는 하단 탭 위의 시트(화면 높이의 45%까지)로 뜬다.
  * 닫으면(X, Esc) 진행 중인 요청을 취소하고 독서 화면만 남는다. 브라우저의 선택 표시는 그대로 둔다.
  */
-export function AnalysisPanel({ controller }: { controller: AnalysisController }) {
+export function AnalysisPanel({ controller, documentId }: { controller: AnalysisController; documentId: string }) {
   const { state, retry, close } = controller;
   const open = state.phase !== "idle";
   const sheetRef = useRef<HTMLElement>(null);
@@ -130,7 +131,12 @@ export function AnalysisPanel({ controller }: { controller: AnalysisController }
           </p>
         )}
         {state.phase === "error" && <ErrorView error={state.error} onRetry={retry} />}
-        {state.phase === "success" && state.result.kind === "word" && <WordAnalysisView data={state.result.data} />}
+        {state.phase === "success" && state.result.kind === "word" && (
+          <>
+            <WordAnalysisView data={state.result.data} />
+            <SaveWordSection selection={toSelectionRequest(documentId, state.target.selection)} analysis={state.result.data} />
+          </>
+        )}
         {state.phase === "success" && state.result.kind === "sentence" && <SentenceAnalysisView data={state.result.data} />}
         {state.phase === "success" && state.result.kind === "translation" && <TranslationView data={state.result.data} />}
       </div>

@@ -89,7 +89,7 @@ const translation: TranslationResult = {
 const target = (kind: "word" | "sentence" | "translation") => ({ kind, selection });
 function renderPanel(state: AnalysisState, overrides: Parameters<typeof idleAnalysis>[0] = {}) {
   const controller = idleAnalysis({ state, ...overrides });
-  const view = render(<AnalysisPanel controller={controller} />);
+  const view = render(<AnalysisPanel controller={controller} documentId="d1" />);
   return { controller, ...view };
 }
 
@@ -351,29 +351,29 @@ describe("AnalysisPanel 닫기와 독서 상태", () => {
     it("선택이 시트에 가리면 시트 위로 올리고, 닫으면 원래 스크롤 위치로 돌아간다", () => {
       layout(600, 400);
       const controller = idleAnalysis({ state: { phase: "loading", target: target("word") } });
-      const { rerender } = render(<AnalysisPanel controller={controller} />);
+      const { rerender } = render(<AnalysisPanel controller={controller} documentId="d1" />);
 
       // 선택 바닥(600)이 시트 윗변-12(388)보다 212 아래 → 212만큼 올린다
       expect(scrollBy).toHaveBeenCalledWith(0, 212);
 
-      rerender(<AnalysisPanel controller={{ ...controller, state: { phase: "idle" } }} />);
+      rerender(<AnalysisPanel controller={{ ...controller, state: { phase: "idle" } }} documentId="d1" />);
       expect(scrollTo).toHaveBeenCalledWith(0, 100);
     });
 
     it("사용자가 그 사이 직접 스크롤했으면 닫을 때 위치를 되돌리지 않는다", () => {
       layout(600, 400);
       const controller = idleAnalysis({ state: { phase: "loading", target: target("word") } });
-      const { rerender } = render(<AnalysisPanel controller={controller} />);
+      const { rerender } = render(<AnalysisPanel controller={controller} documentId="d1" />);
 
       scrollY += 500;
-      rerender(<AnalysisPanel controller={{ ...controller, state: { phase: "idle" } }} />);
+      rerender(<AnalysisPanel controller={{ ...controller, state: { phase: "idle" } }} documentId="d1" />);
 
       expect(scrollTo).not.toHaveBeenCalled();
     });
 
     it("선택이 시트에 가리지 않으면 스크롤하지 않는다", () => {
       layout(200, 400);
-      render(<AnalysisPanel controller={idleAnalysis({ state: { phase: "loading", target: target("word") } })} />);
+      render(<AnalysisPanel controller={idleAnalysis({ state: { phase: "loading", target: target("word") } })} documentId="d1" />);
 
       expect(scrollBy).not.toHaveBeenCalled();
     });
@@ -381,7 +381,7 @@ describe("AnalysisPanel 닫기와 독서 상태", () => {
     it("PC 폭(우측 패널)에서는 스크롤하지 않는다", () => {
       layout(600, 400);
       vi.stubGlobal("matchMedia", () => ({ matches: true }));
-      render(<AnalysisPanel controller={idleAnalysis({ state: { phase: "loading", target: target("word") } })} />);
+      render(<AnalysisPanel controller={idleAnalysis({ state: { phase: "loading", target: target("word") } })} documentId="d1" />);
 
       expect(scrollBy).not.toHaveBeenCalled();
     });

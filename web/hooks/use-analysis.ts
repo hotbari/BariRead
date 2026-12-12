@@ -44,14 +44,19 @@ export interface AnalysisController {
 const keyOf = ({ kind, selection }: AnalysisTarget) =>
   `${kind}:${selection.segmentId}:${selection.startOffset}:${selection.endOffset}`;
 
-function send(documentId: string, { kind, selection }: AnalysisTarget, signal: AbortSignal): Promise<AnalysisResult> {
-  const request: SelectionRequest = {
+/** 선택을 분석·저장 요청 본문으로 옮긴다. 오프셋은 선택이 이미 가진 코드 포인트 기준 값 그대로다. */
+export function toSelectionRequest(documentId: string, selection: SegmentSelection): SelectionRequest {
+  return {
     document_id: documentId,
     segment_id: selection.segmentId,
     selected_text: selection.text,
     start_offset: selection.startOffset,
     end_offset: selection.endOffset,
   };
+}
+
+function send(documentId: string, { kind, selection }: AnalysisTarget, signal: AbortSignal): Promise<AnalysisResult> {
+  const request = toSelectionRequest(documentId, selection);
   switch (kind) {
     case "word":
       return analyzeWord(request, { signal }).then((data) => ({ kind, data }));

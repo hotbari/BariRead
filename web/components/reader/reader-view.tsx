@@ -102,7 +102,7 @@ function ReaderBody({ document }: { document: DocumentRead }) {
         <article aria-label="원문" className={sheetOpen ? "min-w-0 max-lg:pb-[50dvh]" : "min-w-0"}>
           {document.document_type === "PDF" ? <PdfReader {...readerProps} /> : <WebReader {...readerProps} />}
         </article>
-        <AnalysisPanel controller={analysis} />
+        <AnalysisPanel controller={analysis} documentId={document.id} />
       </div>
     </div>
   );
