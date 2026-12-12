@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     # 한 프로세스에서 동시에 진행하는 AI 호출 수(전체, 사용자별). 넘으면 503 AI_BUSY
     ai_max_concurrent_calls: int = Field(default=16, gt=0)
     ai_max_concurrent_calls_per_user: int = Field(default=4, gt=0)
+    # 전체 번역(배경 호출)이 위 두 상한 각각에서 비워 두는 대화형 호출 자리 수. 두 상한보다 작아야
+    # 한다(같거나 크면 전체 번역이 호출 자리를 얻지 못한다).
+    ai_reserved_interactive_calls: int = Field(default=1, ge=0)
 
     # 전체 번역: 문서 하나에서 동시에 번역하는 문단 수
     full_translation_concurrency: int = Field(default=2, gt=0)
@@ -92,6 +95,17 @@ class Settings(BaseSettings):
         ):
             raise ValueError(
                 "STORAGE_BACKEND=supabase에는 SUPABASE_URL과 SUPABASE_SERVICE_ROLE_KEY가 필요하다"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def leave_room_for_background_calls(self) -> "Settings":
+        if self.ai_reserved_interactive_calls >= min(
+            self.ai_max_concurrent_calls, self.ai_max_concurrent_calls_per_user
+        ):
+            raise ValueError(
+                "AI_RESERVED_INTERACTIVE_CALLS는 AI_MAX_CONCURRENT_CALLS와 "
+                "AI_MAX_CONCURRENT_CALLS_PER_USER보다 작아야 한다"
             )
         return self
 

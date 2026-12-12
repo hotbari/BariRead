@@ -387,8 +387,9 @@ class FullTranslationStatus(BaseModel):
 
     document_id: uuid.UUID
     status: Literal["NOT_STARTED", "RUNNING", "STALLED", "PAUSED", "COMPLETED"] = Field(
-        description="NOT_STARTED: 요청한 적 없음, RUNNING: 진행 중, STALLED: 진행 기록이 "
-        "FULL_TRANSLATION_STALE_SECONDS 넘게 없는 작업(서버 재시작 등, 다시 요청하면 이어간다), "
+        description="NOT_STARTED: 요청한 적 없음(재처리로 본문이 바뀐 뒤 포함), RUNNING: 진행 중"
+        "(차례를 기다리는 중 포함), STALLED: 진행 기록이 FULL_TRANSLATION_STALE_SECONDS 넘게 없는 "
+        "작업(실행하던 서버가 재시작·종료되어 끊김, 다시 요청하면 이어간다), "
         "PAUSED: stop_code 사유로 멈춤(남은 문단은 PENDING), COMPLETED: 마지막 요청의 대상 문단을 "
         "모두 처리함(실패 문단이 있을 수 있다)"
     )

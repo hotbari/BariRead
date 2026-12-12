@@ -22,6 +22,7 @@ from app.services import full_translation
 from scripts.export_openapi import SNAPSHOT_FILE
 from tests.conftest import Api
 from tests.live_server import live_server
+from tests.local_site import LocalSite, respond
 from tests.test_ai_api import (
     PARAGRAPHS,
     BlockingProvider,
@@ -32,6 +33,8 @@ from tests.test_ai_api import (
     usage_rows,
     wait_until,
 )
+from tests.test_documents import register_url
+from tests.test_processing import reprocess
 from tests.tokens import user_headers
 
 TRANSLATIONS = "/api/v1/translations"
@@ -398,6 +401,10 @@ def test_openapi_snapshot_fixes_translation_contract() -> None:
     assert "cached" in schemas["TranslationResult"]["properties"]
     for field in ("status", "stop_code", "resets_at", "pending", "next_segment_index"):
         assert field in schemas["FullTranslationStatus"]["properties"]
+    # 웹이 쓰는 상태 값 목록은 그대로다(대기 중인 작업은 RUNNING, 끊긴 작업만 STALLED).
+    job_status = schemas["FullTranslationStatus"]["properties"]["status"]
+    assert job_status["enum"] == ["NOT_STARTED", "RUNNING", "STALLED", "PAUSED", "COMPLETED"]
+    assert "차례를 기다리는 중 포함" in job_status["description"]
     # 오프셋 단위(코드 포인트, JavaScript UTF-16과 다름)를 계약에 적는다.
     offset = schemas["TranslationRequest"]["properties"]["start_offset"]["description"]
     assert "코드 포인트" in offset and "UTF-16" in offset
@@ -736,7 +743,11 @@ def test_full_translation_respects_ai_concurrency_cap(
     make_api: Callable[..., Api], alice: uuid.UUID
 ) -> None:
     # 문서의 문단 동시 수(3)가 사용자별 동시 AI 호출 상한(1)보다 커도 상한을 넘지 않는다.
-    api = make_api(full_translation_concurrency=3, ai_max_concurrent_calls_per_user=1)
+    api = make_api(
+        full_translation_concurrency=3,
+        ai_max_concurrent_calls_per_user=1,
+        ai_reserved_interactive_calls=0,
+    )
     tracking = TrackingProvider()
     api.app.state.ai_provider = tracking
     document_id, _ = make_document(api, alice, [f"Paragraph number {i}." for i in range(4)])
@@ -795,3 +806,164 @@ def test_full_translation_request_returns_before_translation_finishes(
         blocking.release.set()
         wait_until(lambda: client.get(f"{FULL}/{document_id}").json()["status"] == "COMPLETED")
     assert full_status(api, alice, document_id)["done"] == 3
+
+
+def test_rerequest_with_nothing_to_translate_returns_completed(api: Api, alice: uuid.UUID) -> None:
+    # 리뷰 지적 회귀 테스트: 번역할 문단이 없는 재요청은 작업을 시작하지 않고(RUNNING으로 차례를
+    # 기다리지 않고) 바로 COMPLETED를 돌려준다.
+    document_id, _ = make_document(api, alice)
+    headers = user_headers(alice)
+    api.client.post(FULL, headers=headers, json={"document_id": document_id})
+
+    again = api.client.post(FULL, headers=headers, json={"document_id": document_id})
+
+    assert again.status_code == 202
+    assert (again.json()["status"], again.json()["done"]) == ("COMPLETED", 3)
+    assert len(provider(api).calls) == 3
+
+
+def test_reprocessed_document_restarts_full_translation(
+    make_api: Callable[..., Api], site: LocalSite, alice: uuid.UUID
+) -> None:
+    # 리뷰 지적 회귀 테스트: 재처리로 세그먼트가 바뀌면 이전 전체 번역 작업은 새 본문과 무관하다.
+    # COMPLETED(done 0)로 남지 않고 NOT_STARTED가 되며, 다시 요청하면 새 문단을 모두 번역한다.
+    api = make_api(fetch_allow_private_hosts=True, fetch_timeout_seconds=0.5)
+    headers = user_headers(alice)
+    site.routes["/article"] = respond()
+    document_id = register_url(api, headers, site.url("/article")).json()["id"]
+    api.client.post(FULL, headers=headers, json={"document_id": document_id})
+    total = full_status(api, alice, document_id)["total"]
+    assert full_status(api, alice, document_id)["done"] == total
+
+    assert reprocess(api, headers, document_id).status_code == 202
+
+    status = full_status(api, alice, document_id)
+    assert (status["status"], status["done"], status["pending"]) == ("NOT_STARTED", 0, total)
+    again = api.client.post(FULL, headers=headers, json={"document_id": document_id})
+    assert again.status_code == 202
+    status = full_status(api, alice, document_id)
+    assert (status["status"], status["done"]) == ("COMPLETED", total)
+    assert len(provider(api).calls) == 2 * total
+
+
+def test_run_ends_without_completing_when_document_is_reprocessed(
+    make_api: Callable[..., Api], site: LocalSite, alice: uuid.UUID
+) -> None:
+    # 실행 도중 재처리되면 그 실행은 새 본문을 번역하지 않고 끝나며 COMPLETED로 남지 않는다.
+    api = make_api(fetch_allow_private_hosts=True, fetch_timeout_seconds=0.5)
+    headers = user_headers(alice)
+    site.routes["/article"] = respond()
+    document_id = register_url(api, headers, site.url("/article")).json()["id"]
+    state = api.app.state
+    with Session(state.engine) as session:
+        old = full_translation.start(
+            session,
+            user_id=alice,
+            document_id=uuid.UUID(document_id),
+            target_language="ko",
+            retry_failed=False,
+            segment_ids=None,
+            stale_seconds=300,
+        )
+
+    assert reprocess(api, headers, document_id).status_code == 202
+    full_translation.run(state.engine, state.ai_provider, state.ai_gate, api.settings, old)
+
+    assert provider(api).calls == []
+    assert full_status(api, alice, document_id)["status"] == "NOT_STARTED"
+
+
+def test_job_waiting_for_its_turn_is_not_stalled(
+    make_api: Callable[..., Api], alice: uuid.UUID, bob: uuid.UUID
+) -> None:
+    # 리뷰 지적 회귀 테스트: FULL_TRANSLATION_MAX_JOBS 자리를 기다리는 작업은 멈춘 것이 아니다.
+    # 기다리는 동안에도 진행 시각을 적어 STALLED로 보이지 않고 재요청은 409다(시간 압축: 1초).
+    api = make_api(full_translation_max_jobs=1, full_translation_stale_seconds=1)
+    blocking = BlockingProvider()
+    api.app.state.ai_provider = blocking
+    first, _ = make_document(api, alice)
+    queued, _ = make_document(api, bob)
+    with (
+        live_server(api.app) as base,
+        httpx.Client(base_url=base, timeout=5) as client,
+    ):
+        bob_headers = user_headers(bob)
+        started = client.post(FULL, headers=user_headers(alice), json={"document_id": first})
+        assert started.status_code == 202
+        wait_until(lambda: blocking.started >= 1)
+        accepted = client.post(FULL, headers=bob_headers, json={"document_id": queued})
+        assert accepted.json()["status"] == "RUNNING"
+
+        time.sleep(1.5)
+        status = client.get(f"{FULL}/{queued}", headers=bob_headers).json()
+        assert (status["status"], status["done"]) == ("RUNNING", 0)
+        again = client.post(FULL, headers=bob_headers, json={"document_id": queued})
+        assert again.status_code == 409
+
+        blocking.release.set()
+        wait_until(
+            lambda: (
+                client.get(f"{FULL}/{queued}", headers=bob_headers).json()["status"] == "COMPLETED"
+            )
+        )
+    assert full_status(api, bob, queued)["done"] == 3
+
+
+@pytest.mark.parametrize(
+    ("owners", "settings"),
+    [
+        pytest.param("same", {}, id="per-user-cap"),
+        pytest.param(
+            "different",
+            {"ai_max_concurrent_calls": 4, "ai_max_concurrent_calls_per_user": 4},
+            id="process-cap",
+        ),
+    ],
+)
+def test_interactive_ai_call_is_not_blocked_by_two_full_translations(
+    make_api: Callable[..., Api],
+    alice: uuid.UUID,
+    bob: uuid.UUID,
+    owners: str,
+    settings: dict[str, int],
+) -> None:
+    # 리뷰 지적 회귀 테스트: 전체 번역 두 건(FULL_TRANSLATION_MAX_JOBS 2 x 문단 동시 수 2 = 4)이
+    # 동시 호출 자리(사용자별 4 또는 프로세스 전체 4)를 모두 차지하면 단어 분석이 바로 503
+    # AI_BUSY였다.
+    # 전체 번역은 AI_RESERVED_INTERACTIVE_CALLS(기본 1)만큼 자리를 비워 둔다.
+    api = make_api(**settings)
+    blocking = BlockingProvider()
+    api.app.state.ai_provider = blocking
+    second_owner = alice if owners == "same" else bob
+    documents = [
+        make_document(api, owner, [f"Paragraph number {i}." for i in range(4)])[0]
+        for owner in (alice, second_owner)
+    ]
+    reader_document, segment_ids = make_document(api, alice)
+    with (
+        live_server(api.app) as base,
+        httpx.Client(base_url=base, timeout=10) as client,
+    ):
+        for document_id, owner in zip(documents, (alice, second_owner), strict=True):
+            body = {"document_id": document_id}
+            response = client.post(FULL, headers=user_headers(owner), json=body)
+            assert response.status_code == 202
+        wait_until(lambda: blocking.started >= 3)
+        time.sleep(0.3)  # 전체 번역이 자리를 더 잡을 수 있었다면 잡았을 시간
+        assert blocking.started == 3
+
+        result: dict[str, httpx.Response] = {}
+        word = threading.Thread(
+            target=lambda: result.update(
+                response=client.post(
+                    "/api/v1/ai/word-analysis",
+                    headers=user_headers(alice),
+                    json=selection(reader_document, segment_ids[0], PARAGRAPHS[0], "rained"),
+                )
+            )
+        )
+        word.start()
+        wait_until(lambda: blocking.started == 4 or "response" in result)
+        blocking.release.set()
+        word.join()
+        assert result["response"].status_code == 200, result["response"].text
