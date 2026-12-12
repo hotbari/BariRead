@@ -4,15 +4,18 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import psycopg
 import pytest
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.ai.errors import (
+    AIBusyError,
     AIProviderError,
     AIRefusedError,
     AITimeoutError,
@@ -21,10 +24,11 @@ from app.ai.errors import (
 from app.ai.fake import FakeProvider
 from app.ai.gate import AIGate
 from app.ai.provider import AIRequest, AIResult, TokenUsage
+from app.config import Settings
 from app.errors import AIDailyLimitError
 from app.services import ai as service
 from tests.conftest import Api
-from tests.tokens import user_headers
+from tests.tokens import SECRET, user_headers
 
 WORD = "/api/v1/ai/word-analysis"
 SENTENCE = "/api/v1/ai/sentence-analysis"
@@ -683,3 +687,40 @@ def test_concurrent_ai_calls_over_cap_are_rejected_with_ai_busy(
     assert usage_rows(api, carol) == []
     # 자리가 비면 다시 부를 수 있다.
     assert api.client.post(WORD, headers=user_headers(carol), json=carol_body).status_code == 200
+
+
+def test_background_calls_leave_reserved_slots_for_interactive_calls() -> None:
+    # 전체 번역(background)은 사용자별·프로세스 전체 상한 각각에서 reserved_interactive개를
+    # 대화형 호출 몫으로 남긴다. 대화형 호출은 기존 상한을 그대로 다 쓸 수 있다.
+    gate = AIGate(max_total=4, max_per_user=3, reserved_interactive=1)
+    alice, bob, carol = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    with ExitStack() as held:
+        held.enter_context(gate.slot(alice, background=True))
+        held.enter_context(gate.slot(alice, background=True))
+        # alice의 사용자별 상한(3)에서 하나를 남긴다.
+        with pytest.raises(AIBusyError):
+            held.enter_context(gate.slot(alice, background=True))
+        held.enter_context(gate.slot(bob, background=True))
+        # 프로세스 전체 상한(4)에서도 하나를 남기므로 다른 사용자의 배경 호출도 더 못 잡는다.
+        with pytest.raises(AIBusyError):
+            held.enter_context(gate.slot(carol, background=True))
+        held.enter_context(gate.slot(alice))  # 남겨 둔 대화형 몫
+        with pytest.raises(AIBusyError):
+            held.enter_context(gate.slot(carol))  # 대화형도 기존 상한(4)은 넘지 못한다
+    with gate.slot(carol, background=True):
+        pass
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"ai_reserved_interactive_calls": 4},
+        {"ai_reserved_interactive_calls": 2, "ai_max_concurrent_calls": 2},
+    ],
+)
+def test_reserved_interactive_calls_must_leave_room_for_background(
+    overrides: dict[str, int],
+) -> None:
+    with pytest.raises(ValidationError, match="AI_RESERVED_INTERACTIVE_CALLS"):
+        Settings(_env_file=None, supabase_jwt_secret=SECRET, **overrides)
+    assert Settings(_env_file=None, supabase_jwt_secret=SECRET).ai_reserved_interactive_calls == 1

@@ -247,13 +247,15 @@ def generate(
     daily_limit: int,
     no_response_allowance: int,
     wait_seconds: float = 0,
+    background: bool = False,
 ) -> BaseModel:
     """동시 호출 자리와 일일 한도 안에서 공급자를 부르고 사용량을 기록(커밋)한다.
 
     자리가 wait_seconds 안에 나지 않으면 AIBusyError, 한도를 넘으면 AIDailyLimitError, 공급자
-    실패는 AIError다. 캐시 확인과 결과 저장은 부르는 쪽이 한다.
+    실패는 AIError다. 캐시 확인과 결과 저장은 부르는 쪽이 한다. background는 전체 번역처럼 사용자가
+    응답을 기다리지 않는 호출이며 대화형 호출 몫을 비워 두고 자리를 잡는다(app/ai/gate.py).
     """
-    with gate.slot(user_id, wait_seconds=wait_seconds):
+    with gate.slot(user_id, wait_seconds=wait_seconds, background=background):
         usage_id = _reserve_request(
             session, user_id, request.kind, provider.model, daily_limit, no_response_allowance
         )

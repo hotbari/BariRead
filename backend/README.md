@@ -28,7 +28,7 @@ Postgres에서 `upgrade head`를 실행하면 마이그레이션 `0002`가 이 �
 |---|---|---|
 | `DATABASE_URL` | 아니오 | Postgres 접속 URL. 기본값 `postgresql+psycopg://postgres:postgres@localhost:5432/bariread`. `postgres://`, `postgresql://`로 시작해도 된다. |
 | `SUPABASE_JWT_SECRET` | 예 | Supabase JWT Secret(HS256), 32자 이상. 서버에만 둔다. 앱·alembic·부트스트랩 스크립트 모두 설정을 읽으므로 비어 있으면 시작되지 않는다. |
-| `CORS_ORIGINS` | 아니오 | 허용 origin, 쉼표 구분. 기본값 `http://localhost:3000`. |
+| `CORS_ORIGINS` | 아니오 | 허용 origin, 쉼표 구분. 기본값 `http://localhost:3000`. 응답 헤더 중 `Retry-After`는 브라우저에 노출한다(`503 AI_BUSY`·`429 AI_DAILY_LIMIT`의 "N초 뒤" 안내). |
 | `MAX_UPLOAD_BYTES` | 아니오 | 업로드 PDF 최대 크기(바이트). 기본값 `52428800`(50MB). 넘으면 `413`. 요청 본문은 이 값 + 64KiB까지만 받는다(아래 "문서 등록"). |
 | `STORAGE_BACKEND` | 아니오 | 원본 파일 저장소. `local`(기본) 또는 `supabase`. |
 | `STORAGE_DIR` | 아니오 | `local` 저장소 디렉터리. 기본값 `storage`(상대 경로는 서버를 실행한 디렉터리 기준). |
@@ -54,6 +54,7 @@ Postgres에서 `upgrade head`를 실행하면 마이그레이션 `0002`가 이 �
 | `AI_DAILY_NO_RESPONSE_ALLOWANCE` | 아니오 | 공급자가 토큰을 돌려주지 않은 실패(연결 실패·5xx·시간 초과)를 하루 이만큼까지는 한도에 세지 않는다. 넘는 실패는 센다. 기본값 `20`. |
 | `AI_MAX_CONCURRENT_CALLS` | 아니오 | 한 프로세스에서 동시에 진행하는 AI 호출 수. 넘으면 `503 AI_BUSY`. 기본값 `16`. |
 | `AI_MAX_CONCURRENT_CALLS_PER_USER` | 아니오 | 사용자 한 명의 동시 AI 호출 수(프로세스 단위). 넘으면 `503 AI_BUSY`. 기본값 `4`. |
+| `AI_RESERVED_INTERACTIVE_CALLS` | 아니오 | 전체 번역(배경 호출)이 위 두 상한 각각에서 비워 두는 대화형 호출(단어·문장 분석, 선택 번역) 자리 수. 기본값 `1`(기본 상한에서 전체 번역은 사용자별 3, 프로세스 전체 15까지). 두 상한보다 작아야 하며 아니면 앱이 시작되지 않는다. `0`이면 전체 번역도 상한을 다 쓴다. |
 | `FULL_TRANSLATION_CONCURRENCY` | 아니오 | 전체 번역에서 문서 하나의 문단을 동시에 번역하는 수. 기본값 `2`. |
 | `FULL_TRANSLATION_MAX_JOBS` | 아니오 | 한 프로세스에서 동시에 도는 전체 번역 작업 수. 나머지는 차례를 기다린다. 기본값 `2`. |
 | `FULL_TRANSLATION_STALE_SECONDS` | 아니오 | 진행 기록이 이 시간(초) 넘게 없는 전체 번역 작업은 멈춘 것으로 보고 재요청을 받는다. 문단 하나의 최악 처리 시간(호출 자리 대기 60초 + `AI_TIMEOUT_SECONDS`의 네 배)보다 길게 둔다. 기본값 `300`. |
@@ -140,7 +141,8 @@ FastAPI 기본 형식(`detail` 배열)이다. AI 호출 오류는 여기에 `cod
   마지막 재처리가 실패했음을 함께 알린다.
 - 재처리: `POST /documents/{id}/process`는 본인 문서만(남의 문서·없는 문서는 `404`) `PROCESSING`으로
   잡아 `202`로 돌려주고 백그라운드에서 처리한다. `READY`·`FAILED`·`UPLOADED` 모두 다시 처리할 수 있고,
-  이미 `PROCESSING`이면 `409`다.
+  이미 `PROCESSING`이면 `409`다. 성공해 세그먼트가 바뀌면 그 문서의 전체 번역 진행 상태도 지워
+  `NOT_STARTED`로 돌아간다(아래 "번역").
 - 멈춘 처리: 처리 중 서버가 재시작되면 그 문서는 `PROCESSING`으로 남는다. 처리를 시작한 지
   `PROCESSING_STALE_SECONDS`(기본 900초)가 지난 문서는 재처리 요청을 받는다. 재처리는 요청에서
   `PROCESSING`으로 잡은 뒤 차례를 기다리므로, 실제로 시작할 때 `processing_started_at`을 다시 적어 기다린
@@ -303,6 +305,9 @@ PRD 2.3 선택 영역 분석과 6.4 AI 처리 설계. 코드는 `app/ai/`(공급
   기본 4) 동시 호출 수를 세어, 자리가 없으면 기다리지 않고 `503 AI_BUSY`(`Retry-After: 2`)로 바로
   거절한다. 자리는 캐시를 확인한 뒤, 한도를 세기 전에 잡으므로 거절한 요청은 공급자를 부르지 않고
   한도에도 세지 않는다. 전체 번역 작업도 같은 상한 안에서 자리가 날 때까지(최대 60초) 기다려 부른다.
+  다만 전체 번역은 두 상한 각각에서 `AI_RESERVED_INTERACTIVE_CALLS`(기본 1)개를 대화형 호출 몫으로
+  비워 두고 그 아래에서만 자리를 잡으므로, 전체 번역이 여러 건 돌아도 단어·문장 분석·선택 번역이
+  그 때문에 `AI_BUSY`가 되지 않는다.
   상한은 프로세스마다 센다(uvicorn 워커를 여러 개 띄우면 워커 수만큼 곱해진다).
 - 오류: 공급자 SDK의 예외와 원문 메시지는 내보내지 않고 아래로 바꾼다. 본문은
   `{"detail": "<사용자에게 보여 줄 문장>", "code", "retryable"}`이다.
@@ -367,9 +372,15 @@ PRD 2.4 전체 번역, 6.4 번역 요청, 9.3 AI 품질. 코드는 `app/ai/promp
   - 동시 요청·멈춘 작업: 같은 문서가 `RUNNING`이면 `409`다. 실행은 문단 결과를 쓸 때마다 작업 행을 잠가
     자기 `run_id`인지 확인하고 `heartbeat_at`을 적는다. `heartbeat_at`이 `FULL_TRANSLATION_STALE_SECONDS`
     (기본 300초)보다 오래된 `RUNNING`(서버 재시작 등)은 조회에서 `STALLED`로 보이고 재요청을 받는다.
-    재요청이 `run_id`를 바꾸므로 이전 실행이 아직 살아 있어도 더는 쓰지 못한다. 차례를 기다리던 작업은
-    시작할 때 `heartbeat_at`을 다시 적는다(`extract`의 `processing_started_at`과 같은 방식). 자동 재시도는
-    없다.
+    재요청이 `run_id`를 바꾸므로 이전 실행이 아직 살아 있어도 더는 쓰지 못한다. 차례
+    (`FULL_TRANSLATION_MAX_JOBS`)를 기다리는 작업은 기다리는 동안에도 `FULL_TRANSLATION_STALE_SECONDS`의
+    3분의 1마다 `heartbeat_at`을 적으므로 `RUNNING`으로 보이고, `STALLED`는 실행하던 프로세스가 끊긴
+    작업에만 나온다. 한도·장애로 멈춘 작업은 `PAUSED`와 `stop_code`, 예상하지 못한 오류는
+    `PAUSED`(`INTERNAL_ERROR`)다. 자동 재시도는 없다.
+  - 다시 요청: `COMPLETED`·`PAUSED` 뒤의 요청은 대상 중 끝나지 않은 문단만 새 작업으로 번역한다. 번역할
+    문단이 없으면 작업을 시작하지 않고 `202`에 `COMPLETED`를 돌려준다. 문서를 재처리해 세그먼트가
+    바뀌면 작업 행을 지워 `NOT_STARTED`로 돌아가고(진행 중이던 실행은 결과를 쓰지 않고 끝난다), 다시
+    요청하면 새 문단을 모두 번역한다.
 - 진행 상태(`GET /translations/full/{document_id}`, `POST`의 응답도 같은 형태): `status`
   (`NOT_STARTED`·`RUNNING`·`STALLED`·`PAUSED`·`COMPLETED`), `target_language`, `stop_code`, `resets_at`,
   `total`·`done`·`failed`·`pending`, `next_segment_index`, 문단별 `segments[{segment_id, segment_index,

@@ -3,6 +3,7 @@ from typing import Annotated, Any
 
 import anyio
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
+from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from app.ai.gate import AIGate
@@ -134,10 +135,39 @@ def _status_read(job: full_translation.JobStatus) -> FullTranslationStatus:
     )
 
 
-async def _run_job(limiter: anyio.CapacityLimiter, *args: Any) -> None:
-    # 전체 번역 전용 한도(FULL_TRANSLATION_MAX_JOBS)로 스레드에서 돌린다. 차례를 기다리는 동안에는
-    # 스레드도 DB 커넥션도 쥐지 않는다.
-    await anyio.to_thread.run_sync(full_translation.run, *args, limiter=limiter)
+async def _run_job(
+    limiter: anyio.CapacityLimiter,
+    engine: Engine,
+    provider: AIProvider,
+    gate: AIGate,
+    settings: Settings,
+    run: full_translation.Run,
+) -> None:
+    # 전체 번역 전용 한도(FULL_TRANSLATION_MAX_JOBS)의 자리를 잡은 뒤 스레드에서 돌린다. 차례를
+    # 기다리는 동안에는 스레드도 DB 커넥션도 쥐지 않되, 멈춘 작업(STALLED)으로 보이지 않게
+    # FULL_TRANSLATION_STALE_SECONDS의 3분의 1마다 진행 시각을 적는다. 그 사이 다시 요청되었거나
+    # 문서가 지워졌으면 그만 기다린다.
+    turn = object()
+    while True:
+        with anyio.move_on_after(settings.full_translation_stale_seconds / 3):
+            await limiter.acquire_on_behalf_of(turn)
+            break
+        if not await anyio.to_thread.run_sync(full_translation.keep_alive, engine, run):
+            return
+    try:
+        # 자리는 위에서 잡았으므로 스레드는 작업마다 따로 센다(동기 엔드포인트의 기본 스레드 풀과
+        # 섞이지 않게).
+        await anyio.to_thread.run_sync(
+            full_translation.run,
+            engine,
+            provider,
+            gate,
+            settings,
+            run,
+            limiter=anyio.CapacityLimiter(1),
+        )
+    finally:
+        limiter.release_on_behalf_of(turn)
 
 
 @router.post("/full", status_code=status.HTTP_202_ACCEPTED, responses=FULL_TRANSLATION_RESPONSES)
@@ -154,7 +184,8 @@ def start_full_translation(
     작업을 RUNNING으로 잡아 진행 상태를 돌려주고, 번역은 응답 뒤 백그라운드에서 한다. 진행은
     GET /translations/full/{document_id}로 본다. 이미 번역된 문단은 건너뛰고, 문단 하나가 실패해도
     나머지를 계속한다. 일일 한도에 걸리면 PAUSED(AI_DAILY_LIMIT)로 멈추며, 한도가 초기화된 뒤 같은
-    요청을 다시 보내면 남은 문단부터 이어서 번역한다.
+    요청을 다시 보내면 남은 문단부터 이어서 번역한다. 번역할 문단이 없으면 작업을 시작하지 않고
+    COMPLETED를 돌려준다.
     """
     run = full_translation.start(
         session,
@@ -172,6 +203,9 @@ def start_full_translation(
     )
     # 백그라운드 작업이 이 요청의 DB 커넥션을 쥐고 있지 않게 먼저 돌려준다.
     session.close()
+    if not run.segment_ids:
+        # 번역할 문단이 없어 작업은 이미 COMPLETED다.
+        return response
     state = request.app.state
     background_tasks.add_task(
         _run_job,
