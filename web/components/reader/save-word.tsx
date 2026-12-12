@@ -42,11 +42,11 @@ export function SaveWordSection({ selection, analysis }: { selection: SelectionR
             저장됨
           </Button>
           <p role="status" className="text-sm [overflow-wrap:anywhere]">
-            {OUTCOME_MESSAGES[state.outcome]}{" "}
-            <Link href={`/vocabulary/${state.vocabularyId}`} className="font-medium underline underline-offset-4">
-              단어장에서 보기
-            </Link>
+            {OUTCOME_MESSAGES[state.outcome]}
           </p>
+          <Link href={`/vocabulary/${state.vocabularyId}`} className="inline-flex min-h-11 w-fit items-center text-sm font-medium underline underline-offset-4">
+            단어장에서 보기
+          </Link>
           {!state.confirming && (
             <Button type="button" variant="ghost" className="h-11 px-4" onClick={askRemove}>
               저장 취소

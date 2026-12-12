@@ -54,6 +54,8 @@ describe("VocabularyDetailView", () => {
     // 제목을 아는 문서는 제목으로, 모르는 문서는 "원문 문서"로 문서 링크를 건다.
     expect(screen.getByRole("link", { name: "On Brevity" }).getAttribute("href")).toBe("/documents/d1");
     expect(screen.getByRole("link", { name: "원문 문서" }).getAttribute("href")).toBe("/documents/d2");
+    // 출처 문서 링크는 터치 영역 44px 이상이다.
+    expect(screen.getByRole("link", { name: "On Brevity" }).className).toContain("min-h-11");
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 

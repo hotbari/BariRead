@@ -109,7 +109,9 @@ describe("분석 패널의 단어 저장", () => {
     expect(screen.getByRole("status", { name: "" }).textContent).toContain(message);
     expect((screen.getByRole("button", { name: "저장됨" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "단어장에 저장" })).toBeNull();
-    expect(screen.getByRole("link", { name: "단어장에서 보기" }).getAttribute("href")).toBe("/vocabulary/v9");
+    const link = screen.getByRole("link", { name: "단어장에서 보기" });
+    expect(link.getAttribute("href")).toBe("/vocabulary/v9");
+    expect(link.className).toContain("min-h-11");
   });
 
   it("요청 중에는 버튼이 비활성이라 중복 저장 요청을 보내지 않는다", async () => {

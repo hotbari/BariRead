@@ -59,11 +59,11 @@ export function ContextSection({
           <li key={c.id} className="flex flex-col gap-1 rounded-md border px-3 py-2">
             <p lang="en">{c.original_sentence}</p>
             {c.contextual_meaning && <p className="text-muted-foreground">{c.contextual_meaning}</p>}
-            <p className="text-xs text-muted-foreground">
-              <Link href={`/documents/${c.document_id}`} className="font-medium underline underline-offset-4">
+            <p className="flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
+              <Link href={`/documents/${c.document_id}`} className="inline-flex min-h-11 items-center font-medium underline underline-offset-4">
                 {documentTitles[c.document_id] ?? "원문 문서"}
-              </Link>{" "}
-              · {formatDate(c.created_at)} 저장
+              </Link>
+              <span>· {formatDate(c.created_at)} 저장</span>
             </p>
           </li>
         ))}
