@@ -54,7 +54,8 @@ SEED_STATEMENTS = [
     ),
     (
         "vocabulary",
-        "INSERT INTO vocabulary (user_id, term) VALUES (%(user)s, %(title)s) RETURNING id",
+        "INSERT INTO vocabulary (user_id, term, normalized_lemma, next_review_at) "
+        "VALUES (%(user)s, %(title)s, %(title)s, now()) RETURNING id",
     ),
     (
         "vocabulary_contexts",
@@ -241,7 +242,8 @@ def test_ai_tables_are_read_only_for_clients(seeded: Seed, table: str) -> None:
             id="document-for-other-user",
         ),
         pytest.param(
-            "INSERT INTO vocabulary (user_id, term) VALUES (%(user_b)s, 'x')",
+            "INSERT INTO vocabulary (user_id, term, normalized_lemma, next_review_at) "
+            "VALUES (%(user_b)s, 'x', 'x', now())",
             id="vocabulary-for-other-user",
         ),
         pytest.param(
@@ -404,4 +406,4 @@ def test_clients_cannot_touch_alembic_version(seeded: Seed, role: str, sql: str)
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute(sql)
     with psycopg.connect(seeded.dsn) as conn:
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0006",)
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0007",)

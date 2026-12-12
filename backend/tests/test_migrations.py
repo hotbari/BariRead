@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import uuid
+from datetime import timedelta
 
 import psycopg
 import pytest
@@ -148,6 +149,38 @@ def test_models_match_migrations(pg_server: URL) -> None:
         assert diff == []
 
 
+def test_vocabulary_migration_fills_existing_rows_and_reverts(pg_server: URL) -> None:
+    # 0007: 기존 단어의 중복 판단 키와 첫 복습일을 채우고, 되돌리면 0006의 제약으로 돌아간다.
+    with fresh_database(pg_server) as db_url:
+        upgrade(db_url, "0006")
+        with psycopg.connect(libpq_dsn(db_url), autocommit=True) as conn:
+            user = conn.execute(
+                "INSERT INTO users (id, email) VALUES (gen_random_uuid(), 'a@example.com') "
+                "RETURNING id"
+            ).fetchone()[0]
+            conn.execute(
+                "INSERT INTO vocabulary (user_id, term, lemma, created_at) "
+                "VALUES (%s, 'Swollen', ' Swell ', '2026-12-01T00:00:00Z'), "
+                "(%s, 'Rivers', NULL, '2026-12-01T00:00:00Z')",
+                (user, user),
+            )
+        upgrade(db_url)
+        with psycopg.connect(libpq_dsn(db_url)) as conn:
+            rows = conn.execute(
+                "SELECT term, normalized_lemma, next_review_at - created_at, review_step, status "
+                "FROM vocabulary ORDER BY term"
+            ).fetchall()
+        day = timedelta(days=1)
+        assert rows == [("Rivers", "rivers", day, 0, "NEW"), ("Swollen", "swell", day, 0, "NEW")]
+        assert constraint_exists(db_url, "uq_vocabulary_user_normalized_lemma")
+        assert not constraint_exists(db_url, "uq_vocabulary_user_term")
+
+        downgrade(db_url, "0006")
+        assert constraint_exists(db_url, "uq_vocabulary_user_term")
+        assert not constraint_exists(db_url, "uq_vocabulary_user_normalized_lemma")
+        assert not constraint_exists(db_url, "uq_vocabulary_contexts_position")
+
+
 def test_lookup_indexes_exist(pg_server: URL) -> None:
     expected = {
         "ix_documents_user_id",
@@ -158,12 +191,13 @@ def test_lookup_indexes_exist(pg_server: URL) -> None:
         "ix_translations_user_id",
         "ix_translations_document_id",
         "ix_translations_segment_id",
-        "uq_vocabulary_user_term",
+        "uq_vocabulary_user_normalized_lemma",
         "ix_vocabulary_user_id_next_review_at",
         "ix_vocabulary_contexts_vocabulary_id",
         "ix_vocabulary_contexts_document_id",
         "ix_vocabulary_contexts_segment_id",
         "ix_vocabulary_reviews_vocabulary_id_reviewed_at",
+        "uq_vocabulary_contexts_position",
         "ix_annotations_document_id",
         "ix_annotations_segment_id",
         "ix_reading_sessions_user_id",
@@ -195,8 +229,13 @@ def test_lookup_indexes_exist(pg_server: URL) -> None:
             "ck_documents_document_type",
         ),
         (
-            "INSERT INTO vocabulary (user_id, term, status) VALUES (%(user)s, 'w', 'KNOWN')",
+            "INSERT INTO vocabulary (user_id, term, normalized_lemma, next_review_at, status) "
+            "VALUES (%(user)s, 'w', 'w', now(), 'KNOWN')",
             "ck_vocabulary_status",
+        ),
+        (
+            "UPDATE vocabulary SET review_step = -1 WHERE id = %(vocab)s",
+            "ck_vocabulary_review_step",
         ),
         (
             "INSERT INTO vocabulary_reviews (vocabulary_id, rating, next_review_at, interval_days) "
@@ -238,7 +277,9 @@ def test_check_constraints_reject_unknown_values(pg_server: URL, sql: str, const
                 (user,),
             ).fetchone()[0]
             vocab = conn.execute(
-                "INSERT INTO vocabulary (user_id, term) VALUES (%s, 'w') RETURNING id", (user,)
+                "INSERT INTO vocabulary (user_id, term, normalized_lemma, next_review_at) "
+                "VALUES (%s, 'w', 'w', now()) RETURNING id",
+                (user,),
             ).fetchone()[0]
             with pytest.raises(psycopg.errors.CheckViolation) as excinfo:
                 conn.execute(sql, {"user": user, "doc": doc, "vocab": vocab})

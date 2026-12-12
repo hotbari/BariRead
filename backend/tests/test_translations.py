@@ -886,9 +886,10 @@ def lock_waits(api: Api) -> int:
 def test_reprocess_while_paragraph_is_saved_does_not_deadlock(
     api: Api, alice: uuid.UUID, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 리뷰 지적 회귀 테스트: 문단 저장은 작업 행을 잠근 뒤 세그먼트를 고친다. 재처리 저장이 세그먼트를
-    # 먼저 지우고 작업 행을 지우면 서로를 기다려 교착(DeadlockDetected)이 나고 재처리가 FAILED가
-    # 된다. 문단 저장이 작업 행을 잠근 채 재처리가 잠금을 기다리게 한 뒤 세그먼트를 고친다.
+    # 리뷰 지적 회귀 테스트: 문단 저장은 작업 행을 잠근 뒤 세그먼트를 고친다. 재처리 저장이
+    # 세그먼트를 먼저 지우고 작업 행을 지우면 서로를 기다려 교착(DeadlockDetected)이 나고
+    # 재처리가 FAILED가 된다. 문단 저장이 작업 행을 잠근 채 재처리가 잠금을 기다리게 한 뒤
+    # 세그먼트를 고친다.
     document_id, segment_ids = make_document(api, alice)
     state = api.app.state
     with Session(state.engine) as session:

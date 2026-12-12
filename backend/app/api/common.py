@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import Request
@@ -31,3 +32,8 @@ def get_ai_provider(request: Request) -> AIProvider:
 def get_ai_gate(request: Request) -> AIGate:
     """create_app이 만든 프로세스 단위 동시 AI 호출 상한."""
     return request.app.state.ai_gate
+
+
+def get_now() -> datetime:
+    """요청 처리 시각(UTC). 복습 일정 계산에 쓴다. 테스트는 dependency_overrides로 고정한다."""
+    return datetime.now(UTC)

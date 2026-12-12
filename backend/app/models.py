@@ -262,14 +262,25 @@ class Vocabulary(Base):
     related_words: Mapped[Any | None] = mapped_column(JSONB)
     example_sentences: Mapped[Any | None] = mapped_column(JSONB)
     status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="NEW")
-    next_review_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_review_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = _created_at()
+    # 중복 판단 키: 기본형을 NFC 정규화·앞뒤 공백 제거·소문자로 바꾼 값(app/services/vocabulary.py)
+    normalized_lemma: Mapped[str] = mapped_column(String(255), nullable=False)
+    # 사용자 메모
+    note: Mapped[str | None] = mapped_column(Text)
+    # 어원이 확실하지 않다는 AI의 표시(PRD 9.3). true면 etymology를 사실로 단정하지 않는다.
+    etymology_uncertain: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    # 지금 복습 간격의 단계 번호(0부터, app/services/spaced_repetition.py의 INTERVAL_DAYS 위치)
+    review_step: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
 
     __table_args__ = (
-        # PRD 2.5: 같은 단어는 사용자당 한 번만 저장하고 문맥은 vocabulary_contexts에 쌓는다.
+        # PRD 2.5: 같은 단어(기본형)는 사용자당 한 행이고 문맥은 vocabulary_contexts에 쌓는다.
         # 이 제약의 인덱스가 user_id 조회도 맡는다.
-        UniqueConstraint("user_id", "term", name="uq_vocabulary_user_term"),
+        UniqueConstraint("user_id", "normalized_lemma", name="uq_vocabulary_user_normalized_lemma"),
         CheckConstraint(_in("status", VOCABULARY_STATUSES), name="ck_vocabulary_status"),
+        CheckConstraint("review_step >= 0", name="ck_vocabulary_review_step"),
         # 오늘의 복습: user_id로 거르고 next_review_at 순으로 읽는다.
         Index("ix_vocabulary_user_id_next_review_at", "user_id", "next_review_at"),
     )
@@ -290,6 +301,17 @@ class VocabularyContext(Base):
     )
     original_sentence: Mapped[str] = mapped_column(Text, nullable=False)
     contextual_meaning: Mapped[str | None] = mapped_column(Text)
+    # 세그먼트 original_text 안의 단어 위치(코드 포인트 기준, 끝은 포함하지 않음)
+    start_offset: Mapped[int | None] = mapped_column(Integer)
+    end_offset: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = _created_at()
+
+    __table_args__ = (
+        # 같은 단어를 같은 위치에서 다시 저장해도 문맥은 한 행이다.
+        UniqueConstraint(
+            "vocabulary_id", "segment_id", "start_offset", name="uq_vocabulary_contexts_position"
+        ),
+    )
 
 
 class VocabularyReview(Base):
