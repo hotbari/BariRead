@@ -4,60 +4,57 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ReaderEmpty } from "@/components/reader/reader-empty";
 import { ReadingFooter } from "@/components/reader/reading-footer";
+import { SegmentTranslation } from "@/components/reader/segment-translation";
+import { SelectionActions } from "@/components/reader/selection-actions";
+import type { AnalysisController } from "@/hooks/use-analysis";
+import type { FullTranslationController } from "@/hooks/use-full-translation";
 import type { ReadingProgress } from "@/hooks/use-reading-progress";
-import { listSegments, type DocumentRead, type SegmentRead } from "@/lib/api/documents";
+import type { SegmentsState } from "@/hooks/use-segments";
+import { useTextSelection } from "@/hooks/use-text-selection";
+import type { DocumentRead, SegmentRead } from "@/lib/api/documents";
 import { locateWebPosition, scrollDeltaFor } from "@/lib/reading-scroll";
+import { resolveWebSelection } from "@/lib/selection-dom";
 
-const PAGE_SIZE = 500;
-
-type Phase = "loading" | "done" | "error";
-
-const SegmentList = memo(function SegmentList({ segments }: { segments: SegmentRead[] }) {
+// 세그먼트 한 개는 목록의 자식 한 칸(스크롤 위치 계산 단위)이다. 원문 `<p>`는 `original_text`만 담아 선택 오프셋이 서버와 맞는다.
+const SegmentList = memo(function SegmentList({
+  segments,
+  translation,
+}: {
+  segments: SegmentRead[];
+  translation: FullTranslationController;
+}) {
   return (
     <>
       {segments.map((segment) => (
-        <p
-          key={segment.id}
-          data-segment-index={segment.segment_index}
-          className="text-lg leading-8 whitespace-pre-wrap [overflow-wrap:anywhere]"
-        >
-          {segment.original_text}
-        </p>
+        <div key={segment.id} data-segment-index={segment.segment_index} className="flex flex-col gap-2">
+          <p data-segment-id={segment.id} className="text-lg leading-8 whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {segment.original_text}
+          </p>
+          <SegmentTranslation segment={segment} translation={translation} />
+        </div>
       ))}
     </>
   );
 });
 
-/** 웹 아티클: 세그먼트의 원문(`original_text`)을 세그먼트 단위로 이어서 보여 주고, 스크롤 위치를 저장·복원한다. */
-export function WebReader({ document: doc, progress }: { document: DocumentRead; progress: ReadingProgress }) {
-  const [segments, setSegments] = useState<SegmentRead[]>([]);
-  const [phase, setPhase] = useState<Phase>("loading");
+interface WebReaderProps {
+  document: DocumentRead;
+  progress: ReadingProgress;
+  segments: SegmentsState;
+  analysis: AnalysisController;
+  translation: FullTranslationController;
+}
+
+/**
+ * 웹 아티클: 세그먼트의 원문(`original_text`)을 세그먼트 단위로 이어서 보여 주고, 스크롤 위치를 저장·복원한다.
+ * 드래그로 고른 글은 액션 바를 거쳐 분석 패널로 보내며, 번역은 켜져 있을 때만 각 문단 아래에 붙는다.
+ */
+export function WebReader({ document: doc, progress, segments: loaded, analysis, translation }: WebReaderProps) {
+  const { segments, phase } = loaded;
   const [percent, setPercent] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const restoredRef = useRef(false);
-
-  // 상태가 바뀌면(처리 완료 등) 세그먼트를 처음부터 다시 읽는다. 한 번에 최대 500개씩 끝까지 이어 받는다.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const loaded: SegmentRead[] = [];
-        for (;;) {
-          const page = await listSegments(doc.id, { limit: PAGE_SIZE, offset: loaded.length });
-          loaded.push(...page.items);
-          if (cancelled) return;
-          if (page.items.length === 0 || loaded.length >= page.total) break;
-        }
-        setSegments(loaded);
-        setPhase("done");
-      } catch {
-        if (!cancelled) setPhase("error");
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [doc.id, doc.status]);
+  const { selection, dismiss } = useTextSelection((range) => (listRef.current ? resolveWebSelection(range, listRef.current) : null));
 
   const { save } = progress;
   const target = progress.initial?.type === "web" ? progress.initial : null;
@@ -119,8 +116,17 @@ export function WebReader({ document: doc, progress }: { document: DocumentRead;
   return (
     <>
       <div ref={listRef} className="flex flex-col gap-5 pb-8">
-        <SegmentList segments={segments} />
+        <SegmentList segments={segments} translation={translation} />
       </div>
+      {selection && (
+        <SelectionActions
+          selection={selection}
+          onAction={(kind) => {
+            analysis.run({ kind, selection });
+            dismiss();
+          }}
+        />
+      )}
       <ReadingFooter percent={percent} />
     </>
   );
