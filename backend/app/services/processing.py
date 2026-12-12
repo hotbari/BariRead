@@ -10,6 +10,8 @@
   새로 넣은 뒤 상태를 바꾼다. 그 사이 다른 처리가 같은 문서를 다시 잡았거나(processing_started_at이
   다르다) 문서가 지워졌으면 결과를 버린다. 세그먼트·본문은 마지막으로 성공한 처리의 결과이며,
   재처리가 실패해도 지우지 않는다(웹 페이지가 사라져도 이미 추출한 본문을 잃지 않게).
+  세그먼트를 바꿀 때 문서의 전체 번역 작업 행도 지운다(이전 본문의 진행 상태라 새 본문과 맞지
+  않는다).
 - 원본 파일은 FAILED여도 지우지 않는다(PRD 2.2).
 """
 
@@ -26,7 +28,7 @@ from app.extraction import ExtractedDocument, ExtractionError, segment_paragraph
 from app.extraction.fetch import SafeFetcher
 from app.extraction.pdf import extract_pdf
 from app.extraction.web import extract_web
-from app.models import Document, DocumentContent, DocumentSegment, User
+from app.models import Document, DocumentContent, DocumentSegment, FullTranslationJob, User
 from app.storage import Storage, StorageObjectNotFound
 
 logger = logging.getLogger(__name__)
@@ -159,6 +161,8 @@ def _lock_claimed(session: Session, claim: Claim) -> Document | None:
 def _replace_content(session: Session, document_id: uuid.UUID) -> None:
     session.execute(delete(DocumentSegment).where(DocumentSegment.document_id == document_id))
     session.execute(delete(DocumentContent).where(DocumentContent.document_id == document_id))
+    # 전체 번역은 NOT_STARTED로 돌아가고, 진행 중이던 실행은 자기 작업 행을 찾지 못해 끝난다.
+    session.execute(delete(FullTranslationJob).where(FullTranslationJob.document_id == document_id))
 
 
 def _save_result(session: Session, claim: Claim, extracted: ExtractedDocument) -> None:

@@ -2,7 +2,7 @@
 
 - 요청(start)은 문서마다 한 행인 full_translation_jobs를 잠그고 RUNNING으로 잡은 뒤(새 run_id)
   커밋하고, 번역할 세그먼트 id 목록을 돌려준다. 실제 번역(run)은 API가 응답한 뒤
-  백그라운드에서 돈다.
+  백그라운드에서 돈다. 번역할 문단이 없으면 작업을 시작하지 않고 바로 COMPLETED로 둔다.
 - 이미 DONE인 문단은 번역하지 않는다(캐시). 기본 요청은 대기(NULL) 문단만, retry_failed는 실패
   문단만, segment_ids는 그중 DONE이 아닌 문단만 번역한다. 목표 언어를 바꾸면 이전 번역을 모두
   지우고 대기로 되돌린다(document_segments.translation은 언어 하나만 담는다).
@@ -15,7 +15,9 @@
   문단은 대기(NULL)로 남으므로 한도가 초기화된 뒤 같은 요청으로 이어서 번역한다.
 - 실행은 결과를 쓸 때마다 작업 행을 잠그고 자기 run_id가 그대로인지 확인한 뒤 heartbeat_at을
   적는다. heartbeat_at이 FULL_TRANSLATION_STALE_SECONDS보다 오래된 RUNNING(서버 재시작 등으로 멈춘
-  작업)은 다시 요청할 수 있고, 그러면 run_id가 바뀌어 이전 실행은 더 쓰지 못하고 끝난다.
+  작업)은 다시 요청할 수 있고, 그러면 run_id가 바뀌어 이전 실행은 더 쓰지 못하고 끝난다. 차례
+  (FULL_TRANSLATION_MAX_JOBS)를 기다리는 작업도 keep_alive로 heartbeat_at을 적으므로, 오래된
+  RUNNING은 실행하던 프로세스가 끊긴 작업뿐이다.
 """
 
 import logging
@@ -167,7 +169,10 @@ def start(
     stale_seconds: int,
 ) -> Run:
     """작업을 RUNNING으로 잡고 커밋한다. 남의 문서는 NotFoundError, READY가 아니거나 이미 진행
-    중이면 ConflictError, 이 문서에 없는 segment_ids는 FieldValueError."""
+    중이면 ConflictError, 이 문서에 없는 segment_ids는 FieldValueError.
+
+    번역할 문단이 없으면 작업을 COMPLETED로 두고 segment_ids가 빈 Run을 돌려준다(run할 것이 없다).
+    """
     _owned_ready_document(session, user_id, document_id)
     if segment_ids is not None:
         found = set(
@@ -196,7 +201,9 @@ def start(
         )
         job.target_language = target_language
     targets = _targets(session, document_id, retry_failed=retry_failed, segment_ids=segment_ids)
-    job.status = "RUNNING"
+    # 할 일이 없는 요청을 RUNNING으로 잡으면 차례(FULL_TRANSLATION_MAX_JOBS)를 기다리는 동안 진행
+    # 중으로 보이고 재요청도 409가 되므로 바로 끝낸다.
+    job.status = "RUNNING" if targets else "COMPLETED"
     job.run_id = uuid.uuid4()
     job.stop_code = None
     job.resets_at = None
@@ -226,6 +233,15 @@ def _lock_own_run(session: Session, run: Run) -> bool:
         .values(heartbeat_at=func.clock_timestamp())
     )
     return True
+
+
+def keep_alive(engine: Engine, run: Run) -> bool:
+    """차례를 기다리는 작업의 heartbeat_at을 적는다. 다시 요청되었거나 문서가 지워졌으면 False."""
+    with Session(engine) as session:
+        if not _lock_own_run(session, run):
+            return False
+        session.commit()
+        return True
 
 
 def _save_segment(
@@ -299,6 +315,7 @@ def _translate(
             daily_limit=settings.ai_daily_request_limit,
             no_response_allowance=settings.ai_daily_no_response_allowance,
             wait_seconds=SLOT_WAIT_SECONDS,
+            background=True,
         )
     except AIDailyLimitError as exc:
         return SegmentOutcome(stop=Stop("AI_DAILY_LIMIT", exc.resets_at))

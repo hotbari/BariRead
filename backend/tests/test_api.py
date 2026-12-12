@@ -68,6 +68,13 @@ def test_cors_allows_configured_origin(client: TestClient) -> None:
     assert "access-control-allow-origin" not in response.headers
 
 
+def test_cors_exposes_retry_after(client: TestClient) -> None:
+    # 웹이 503 AI_BUSY·429 AI_DAILY_LIMIT의 Retry-After로 "N초 뒤" 안내를 하려면 브라우저가 이
+    # 헤더를 읽을 수 있어야 한다(CORS 응답 헤더는 기본으로 노출되지 않는다).
+    response = client.get("/health", headers={"Origin": "http://localhost:3000"})
+    assert response.headers["access-control-expose-headers"] == "Retry-After"
+
+
 def test_settings_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SUPABASE_JWT_SECRET", SECRET)
     monkeypatch.setenv("CORS_ORIGINS", "http://a.test, http://b.test")

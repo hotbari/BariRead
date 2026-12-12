@@ -28,9 +28,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.storage = create_storage(settings)
     # AI 공급자. anthropic인데 ANTHROPIC_API_KEY가 없으면 여기서 실패해 앱이 시작되지 않는다.
     app.state.ai_provider = create_provider(settings)
-    # 프로세스 전체·사용자별 동시 AI 호출 상한(넘으면 503 AI_BUSY)
+    # 프로세스 전체·사용자별 동시 AI 호출 상한(넘으면 503 AI_BUSY). 전체 번역은 대화형 호출 몫을
+    # 남겨 둔다.
     app.state.ai_gate = AIGate(
-        settings.ai_max_concurrent_calls, settings.ai_max_concurrent_calls_per_user
+        settings.ai_max_concurrent_calls,
+        settings.ai_max_concurrent_calls_per_user,
+        settings.ai_reserved_interactive_calls,
     )
     # 문서 처리 전용 스레드 한도. 동기 엔드포인트가 쓰는 기본 스레드 풀과 따로 센다.
     app.state.processing_limiter = anyio.CapacityLimiter(settings.processing_concurrency)
@@ -42,6 +45,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        # 웹이 AI_BUSY·AI_DAILY_LIMIT의 Retry-After로 다시 시도할 시각을 안내한다.
+        expose_headers=["Retry-After"],
     )
 
     @app.get("/health")
