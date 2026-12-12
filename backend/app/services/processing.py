@@ -159,10 +159,12 @@ def _lock_claimed(session: Session, claim: Claim) -> Document | None:
 
 
 def _replace_content(session: Session, document_id: uuid.UUID) -> None:
+    # 전체 번역은 NOT_STARTED로 돌아가고, 진행 중이던 실행은 자기 작업 행을 찾지 못해 끝난다.
+    # 작업 행을 세그먼트보다 먼저 지운다. 전체 번역의 문단 저장이 작업 행 → 세그먼트 순서로 잠그므로
+    # 같은 순서로 잠가야 서로를 기다리는 교착(DeadlockDetected)이 나지 않는다.
+    session.execute(delete(FullTranslationJob).where(FullTranslationJob.document_id == document_id))
     session.execute(delete(DocumentSegment).where(DocumentSegment.document_id == document_id))
     session.execute(delete(DocumentContent).where(DocumentContent.document_id == document_id))
-    # 전체 번역은 NOT_STARTED로 돌아가고, 진행 중이던 실행은 자기 작업 행을 찾지 못해 끝난다.
-    session.execute(delete(FullTranslationJob).where(FullTranslationJob.document_id == document_id))
 
 
 def _save_result(session: Session, claim: Claim, extracted: ExtractedDocument) -> None:

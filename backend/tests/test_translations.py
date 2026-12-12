@@ -18,7 +18,8 @@ from app.ai.fake import FakeProvider
 from app.ai.prompts import TRANSLATION_PROMPT
 from app.ai.provider import AIRequest, AIResult, TokenUsage
 from app.errors import ConflictError
-from app.services import full_translation
+from app.extraction import ExtractedDocument, Paragraph
+from app.services import full_translation, processing
 from scripts.export_openapi import SNAPSHOT_FILE
 from tests.conftest import Api
 from tests.live_server import live_server
@@ -870,6 +871,78 @@ def test_run_ends_without_completing_when_document_is_reprocessed(
     full_translation.run(state.engine, state.ai_provider, state.ai_gate, api.settings, old)
 
     assert provider(api).calls == []
+    assert full_status(api, alice, document_id)["status"] == "NOT_STARTED"
+
+
+def lock_waits(api: Api) -> int:
+    """이 database에서 잠금을 기다리는 다른 연결 수."""
+    with psycopg.connect(api.dsn) as conn:
+        return conn.execute(
+            "SELECT count(*) FROM pg_stat_activity "
+            "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        ).fetchone()[0]
+
+
+def test_reprocess_while_paragraph_is_saved_does_not_deadlock(
+    api: Api, alice: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 리뷰 지적 회귀 테스트: 문단 저장은 작업 행을 잠근 뒤 세그먼트를 고친다. 재처리 저장이
+    # 세그먼트를 먼저 지우고 작업 행을 지우면 서로를 기다려 교착(DeadlockDetected)이 나고
+    # 재처리가 FAILED가 된다. 문단 저장이 작업 행을 잠근 채 재처리가 잠금을 기다리게 한 뒤
+    # 세그먼트를 고친다.
+    document_id, segment_ids = make_document(api, alice)
+    state = api.app.state
+    with Session(state.engine) as session:
+        run = full_translation.start(
+            session,
+            user_id=alice,
+            document_id=uuid.UUID(document_id),
+            target_language="ko",
+            retry_failed=False,
+            segment_ids=None,
+            stale_seconds=300,
+        )
+        claim = processing.claim_document(session, uuid.UUID(document_id), stale_after_seconds=300)
+    assert claim is not None
+    monkeypatch.setattr(
+        processing,
+        "_extract",
+        lambda source, storage, settings: ExtractedDocument([Paragraph("A new paragraph.")]),
+    )
+
+    real_lock = full_translation._lock_own_run
+    job_locked = threading.Event()
+
+    def lock_then_wait_for_reprocess(session: Session, run: full_translation.Run) -> bool:
+        locked = real_lock(session, run)
+        job_locked.set()
+        wait_until(lambda: lock_waits(api) > 0)
+        return locked
+
+    monkeypatch.setattr(full_translation, "_lock_own_run", lock_then_wait_for_reprocess)
+    errors: list[BaseException] = []
+
+    def save_paragraph() -> None:
+        try:
+            with Session(state.engine) as session:
+                full_translation._save_segment(
+                    session, run, uuid.UUID(segment_ids[0]), translation="번역"
+                )
+        except BaseException as exc:
+            errors.append(exc)
+
+    saver = threading.Thread(target=save_paragraph)
+    saver.start()
+    assert job_locked.wait(5)
+    processing.run_claimed(state.engine, state.storage, api.settings, claim)
+    saver.join(5)
+
+    assert errors == []
+    document = api.client.get(
+        f"/api/v1/documents/{document_id}", headers=user_headers(alice)
+    ).json()
+    assert (document["status"], document["failure_code"]) == ("READY", None)
+    assert [s["status"] for s in full_status(api, alice, document_id)["segments"]] == ["PENDING"]
     assert full_status(api, alice, document_id)["status"] == "NOT_STARTED"
 
 

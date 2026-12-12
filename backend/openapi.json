@@ -1421,6 +1421,399 @@
         }
       }
     },
+    "/api/v1/vocabulary": {
+      "post": {
+        "tags": [
+          "vocabulary"
+        ],
+        "summary": "Save Word",
+        "description": "단어를 문맥과 함께 저장한다(PRD 2.5). AI를 부르지 않는다.\n\n같은 단어(기본형 정규화 기준)를 이미 저장했으면 새 단어를 만들지 않고 이번 문맥만 더한다(200).\n처음 저장한 단어는 신규(NEW)이며 첫 복습은 다음 날이다(201).",
+        "operationId": "save_word_api_v1_vocabulary_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VocabularyCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VocabularySaveResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "없거나 다른 사용자의 리소스",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "이미 저장한 단어(기본형)라 문맥만 더했거나(CONTEXT_ADDED) 같은 위치를 이미 저장함(ALREADY_SAVED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VocabularySaveResult"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "본문 처리가 끝나지 않은(READY가 아닌) 문서이거나 저장하는 사이에 단어가 삭제됨",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "필드가 글자 수 상한보다 김",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "vocabulary"
+        ],
+        "summary": "List Words",
+        "description": "본인 단어장을 최근 저장순으로 limit개씩 돌려준다.",
+        "operationId": "list_words_api_v1_vocabulary_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "NEW",
+                    "LEARNING",
+                    "MASTERED"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "이 학습 상태의 단어만",
+              "title": "Status"
+            },
+            "description": "이 학습 상태의 단어만"
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "단어(term)나 기본형에 이 글자가 든 단어만(대소문자 무시)",
+              "title": "Q"
+            },
+            "description": "단어(term)나 기본형에 이 글자가 든 단어만(대소문자 무시)"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VocabularyPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/vocabulary/{vocabulary_id}": {
+      "get": {
+        "tags": [
+          "vocabulary"
+        ],
+        "summary": "Read Word",
+        "description": "단어와 저장한 모든 문맥.",
+        "operationId": "read_word_api_v1_vocabulary__vocabulary_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "vocabulary_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Vocabulary Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VocabularyDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "없거나 다른 사용자의 리소스",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "vocabulary"
+        ],
+        "summary": "Delete Word",
+        "description": "단어를 지운다. 문맥과 복습 기록도 함께 지워진다.",
+        "operationId": "delete_word_api_v1_vocabulary__vocabulary_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "vocabulary_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Vocabulary Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "없거나 다른 사용자의 리소스",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reviews/today": {
+      "get": {
+        "tags": [
+          "reviews"
+        ],
+        "summary": "Today Reviews",
+        "description": "복습 시각(next_review_at)이 지난 본인 단어를 오래된 순으로 돌려준다(PRD 2.6).",
+        "operationId": "today_reviews_api_v1_reviews_today_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewQueue"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/reviews": {
+      "post": {
+        "tags": [
+          "reviews"
+        ],
+        "summary": "Record Review",
+        "description": "복습 평가를 기록하고 다음 복습 시각과 학습 상태를 바꾼다(PRD 2.6).\n\n평가 규칙은 backend/README.md \"어휘와 복습\"의 표를 따른다.",
+        "operationId": "record_review_api_v1_reviews_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "없거나 다른 사용자의 리소스",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "아직 복습 시각(next_review_at) 전인 단어. 이미 평가한 단어를 다시 평가해도 이 응답이며 일정은 바뀌지 않는다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/me": {
       "get": {
         "summary": "Read Me",
@@ -2275,6 +2668,128 @@
         ],
         "title": "RelatedWord"
       },
+      "ReviewCreate": {
+        "properties": {
+          "vocabulary_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Vocabulary Id"
+          },
+          "rating": {
+            "type": "string",
+            "enum": [
+              "AGAIN",
+              "HARD",
+              "GOOD",
+              "EASY"
+            ],
+            "title": "Rating",
+            "description": "AGAIN: 기억하지 못함, HARD: 어렵게 기억함, GOOD: 생각한 후 기억함, EASY: 바로 기억함"
+          }
+        },
+        "type": "object",
+        "required": [
+          "vocabulary_id",
+          "rating"
+        ],
+        "title": "ReviewCreate"
+      },
+      "ReviewQueue": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/VocabularyDetail"
+            },
+            "type": "array",
+            "title": "Items",
+            "description": "복습 시각이 오래된 순으로 최대 limit개"
+          },
+          "total_due": {
+            "type": "integer",
+            "title": "Total Due",
+            "description": "복습 시각이 지난 본인 단어 전체 수"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit",
+            "description": "한 번에 돌려주는 최대 수. user_preferences.daily_review_limit, 없으면 REVIEW_DAILY_LIMIT"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total_due",
+          "limit"
+        ],
+        "title": "ReviewQueue",
+        "description": "오늘의 복습: 복습 시각이 지난 본인 단어."
+      },
+      "ReviewRead": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "vocabulary_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Vocabulary Id"
+          },
+          "rating": {
+            "type": "string",
+            "enum": [
+              "AGAIN",
+              "HARD",
+              "GOOD",
+              "EASY"
+            ],
+            "title": "Rating"
+          },
+          "reviewed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Reviewed At"
+          },
+          "next_review_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Next Review At"
+          },
+          "interval_days": {
+            "type": "integer",
+            "title": "Interval Days",
+            "description": "이번 평가로 정한 복습 간격(일)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "vocabulary_id",
+          "rating",
+          "reviewed_at",
+          "next_review_at",
+          "interval_days"
+        ],
+        "title": "ReviewRead"
+      },
+      "ReviewResult": {
+        "properties": {
+          "review": {
+            "$ref": "#/components/schemas/ReviewRead"
+          },
+          "vocabulary": {
+            "$ref": "#/components/schemas/VocabularyRead",
+            "description": "평가를 반영한 단어(학습 상태·다음 복습 시각)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "review",
+          "vocabulary"
+        ],
+        "title": "ReviewResult"
+      },
       "SegmentPage": {
         "properties": {
           "items": {
@@ -2914,6 +3429,370 @@
         ],
         "title": "ValidationError"
       },
+      "VocabularyContextRead": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "segment_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment Id",
+            "description": "단어가 나온 세그먼트. 문서를 재처리해 세그먼트가 바뀌면 null"
+          },
+          "start_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Offset",
+            "description": "세그먼트 original_text 안의 단어 시작 위치. 유니코드 코드 포인트(Python 문자열 인덱스) 기준이며 JavaScript 문자열 인덱스(UTF-16 코드 단위)와는 BMP 밖 글자가 있으면 다르다"
+          },
+          "end_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Offset",
+            "description": "단어 끝 위치(포함하지 않음). start_offset과 같은 코드 포인트 기준"
+          },
+          "original_sentence": {
+            "type": "string",
+            "title": "Original Sentence",
+            "description": "단어가 든 문장. 서버가 세그먼트 원문에서 만든다"
+          },
+          "contextual_meaning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contextual Meaning",
+            "description": "이 문맥에서의 의미"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "document_id",
+          "segment_id",
+          "start_offset",
+          "end_offset",
+          "original_sentence",
+          "contextual_meaning",
+          "created_at"
+        ],
+        "title": "VocabularyContextRead",
+        "description": "단어가 나온 문맥 하나(출처와 원문 문장)."
+      },
+      "VocabularyCreate": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "segment_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Segment Id"
+          },
+          "selected_text": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Selected Text",
+            "description": "세그먼트 original_text[start_offset:end_offset]와 같아야 한다"
+          },
+          "start_offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Start Offset",
+            "description": "세그먼트 original_text 안의 선택 시작 위치. 유니코드 코드 포인트(Python 문자열 인덱스) 기준이며 JavaScript 문자열 인덱스(UTF-16 코드 단위)와는 BMP 밖 글자(이모지 등)가 있으면 다르므로 클라이언트가 변환해 보낸다"
+          },
+          "end_offset": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "End Offset",
+            "description": "선택 끝 위치(포함하지 않음). start_offset과 같은 코드 포인트 기준"
+          },
+          "lemma": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Lemma",
+            "description": "기본형. 같은 사용자의 단어는 기본형을 정규화한 값(NFC, 앞뒤 공백 제거, 소문자)이 같으면 한 단어로 본다"
+          },
+          "part_of_speech": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Part Of Speech"
+          },
+          "contextual_meaning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contextual Meaning",
+            "description": "이 문맥에서의 의미. 이번 저장의 문맥(contexts)에 저장한다"
+          },
+          "dictionary_definition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dictionary Definition"
+          },
+          "etymology": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Etymology"
+          },
+          "etymology_uncertain": {
+            "type": "boolean",
+            "title": "Etymology Uncertain",
+            "description": "어원이 확실하지 않다는 AI 표시. true면 어원을 사실로 단정하지 않는다",
+            "default": false
+          },
+          "related_words": {
+            "items": {
+              "$ref": "#/components/schemas/RelatedWord"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Related Words",
+            "default": []
+          },
+          "example_sentences": {
+            "items": {
+              "$ref": "#/components/schemas/ExampleSentence"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Example Sentences",
+            "default": []
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note",
+            "description": "사용자 메모"
+          }
+        },
+        "type": "object",
+        "required": [
+          "document_id",
+          "segment_id",
+          "selected_text",
+          "start_offset",
+          "end_offset",
+          "lemma"
+        ],
+        "title": "VocabularyCreate",
+        "description": "단어 저장 요청: 선택 위치와 POST /ai/word-analysis 응답의 분석 결과(같은 필드 이름).\n\n분석 응답 객체를 선택 위치와 함께 펼쳐 보내면 된다. 여기 없는 필드(similar_words, context,\ncached 등)는 무시한다. 원문 문장은 클라이언트 값을 받지 않고 서버가 세그먼트에서 만든다.\nselected_text는 한 단어여야 한다(단어 분석과 같은 검사). AI를 부르지 않는다."
+      },
+      "VocabularyDetail": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "term": {
+            "type": "string",
+            "title": "Term",
+            "description": "처음 저장한 단어(선택 텍스트, 앞뒤 공백 제거)"
+          },
+          "lemma": {
+            "type": "string",
+            "title": "Lemma",
+            "description": "기본형"
+          },
+          "part_of_speech": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Part Of Speech"
+          },
+          "dictionary_definition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dictionary Definition"
+          },
+          "etymology": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Etymology"
+          },
+          "etymology_uncertain": {
+            "type": "boolean",
+            "title": "Etymology Uncertain"
+          },
+          "related_words": {
+            "items": {
+              "$ref": "#/components/schemas/RelatedWord"
+            },
+            "type": "array",
+            "title": "Related Words"
+          },
+          "example_sentences": {
+            "items": {
+              "$ref": "#/components/schemas/ExampleSentence"
+            },
+            "type": "array",
+            "title": "Example Sentences"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note",
+            "description": "사용자 메모"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "NEW",
+              "LEARNING",
+              "MASTERED"
+            ],
+            "title": "Status",
+            "description": "학습 상태. NEW: 신규, LEARNING: 학습 중, MASTERED: 숙달"
+          },
+          "review_step": {
+            "type": "integer",
+            "title": "Review Step",
+            "description": "지금 복습 간격의 단계(0~4, 간격 1·3·7·14·30일). 규칙은 backend/README.md"
+          },
+          "next_review_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Next Review At",
+            "description": "다음 복습 시각. 이 시각이 지나면 오늘의 복습에 나온다"
+          },
+          "context_count": {
+            "type": "integer",
+            "title": "Context Count",
+            "description": "저장한 문맥 수"
+          },
+          "ai_generated": {
+            "type": "boolean",
+            "title": "Ai Generated",
+            "description": "항상 true. 품사·의미·어원·관련 단어·예문은 AI가 만든 설명이다(PRD 12장 원칙 6)",
+            "default": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "contexts": {
+            "items": {
+              "$ref": "#/components/schemas/VocabularyContextRead"
+            },
+            "type": "array",
+            "title": "Contexts",
+            "description": "저장한 문맥(저장한 순서)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "term",
+          "lemma",
+          "part_of_speech",
+          "dictionary_definition",
+          "etymology",
+          "etymology_uncertain",
+          "related_words",
+          "example_sentences",
+          "note",
+          "status",
+          "review_step",
+          "next_review_at",
+          "context_count",
+          "created_at",
+          "contexts"
+        ],
+        "title": "VocabularyDetail"
+      },
       "VocabularyItem": {
         "properties": {
           "term": {
@@ -2934,6 +3813,197 @@
           "meaning"
         ],
         "title": "VocabularyItem"
+      },
+      "VocabularyPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/VocabularyRead"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "필터에 맞는 본인 단어 수"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "VocabularyPage"
+      },
+      "VocabularyRead": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "term": {
+            "type": "string",
+            "title": "Term",
+            "description": "처음 저장한 단어(선택 텍스트, 앞뒤 공백 제거)"
+          },
+          "lemma": {
+            "type": "string",
+            "title": "Lemma",
+            "description": "기본형"
+          },
+          "part_of_speech": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Part Of Speech"
+          },
+          "dictionary_definition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dictionary Definition"
+          },
+          "etymology": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Etymology"
+          },
+          "etymology_uncertain": {
+            "type": "boolean",
+            "title": "Etymology Uncertain"
+          },
+          "related_words": {
+            "items": {
+              "$ref": "#/components/schemas/RelatedWord"
+            },
+            "type": "array",
+            "title": "Related Words"
+          },
+          "example_sentences": {
+            "items": {
+              "$ref": "#/components/schemas/ExampleSentence"
+            },
+            "type": "array",
+            "title": "Example Sentences"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note",
+            "description": "사용자 메모"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "NEW",
+              "LEARNING",
+              "MASTERED"
+            ],
+            "title": "Status",
+            "description": "학습 상태. NEW: 신규, LEARNING: 학습 중, MASTERED: 숙달"
+          },
+          "review_step": {
+            "type": "integer",
+            "title": "Review Step",
+            "description": "지금 복습 간격의 단계(0~4, 간격 1·3·7·14·30일). 규칙은 backend/README.md"
+          },
+          "next_review_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Next Review At",
+            "description": "다음 복습 시각. 이 시각이 지나면 오늘의 복습에 나온다"
+          },
+          "context_count": {
+            "type": "integer",
+            "title": "Context Count",
+            "description": "저장한 문맥 수"
+          },
+          "ai_generated": {
+            "type": "boolean",
+            "title": "Ai Generated",
+            "description": "항상 true. 품사·의미·어원·관련 단어·예문은 AI가 만든 설명이다(PRD 12장 원칙 6)",
+            "default": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "term",
+          "lemma",
+          "part_of_speech",
+          "dictionary_definition",
+          "etymology",
+          "etymology_uncertain",
+          "related_words",
+          "example_sentences",
+          "note",
+          "status",
+          "review_step",
+          "next_review_at",
+          "context_count",
+          "created_at"
+        ],
+        "title": "VocabularyRead",
+        "description": "저장한 단어(PRD 2.5). 분석 결과는 처음 저장할 때의 값이다."
+      },
+      "VocabularySaveResult": {
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "CREATED",
+              "CONTEXT_ADDED",
+              "ALREADY_SAVED"
+            ],
+            "title": "Outcome",
+            "description": "CREATED: 새 단어(201), CONTEXT_ADDED: 이미 있는 단어에 문맥만 더함(200), ALREADY_SAVED: 같은 위치를 이미 저장함(200, 바뀐 것 없음)"
+          },
+          "context_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Context Id",
+            "description": "이번 위치의 문맥"
+          },
+          "vocabulary": {
+            "$ref": "#/components/schemas/VocabularyDetail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "outcome",
+          "context_id",
+          "vocabulary"
+        ],
+        "title": "VocabularySaveResult"
       },
       "WordAnalysisRead": {
         "properties": {

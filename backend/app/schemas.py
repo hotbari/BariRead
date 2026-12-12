@@ -18,6 +18,7 @@ from pydantic import (
 
 from app.ai.context import AnalysisContext
 from app.ai.prompts import SentenceAnalysis, TermNote, WordAnalysis
+from app.ai.prompts.word import ExampleSentence, RelatedWord
 from app.extraction import FailureCode
 
 NUL_MESSAGE = "NUL 문자(\\u0000)는 쓸 수 없다"
@@ -200,8 +201,8 @@ TargetLanguage = Annotated[
 ]
 
 
-class AnalysisRequest(BaseModel):
-    """선택 영역 분석 요청. 문맥은 서버가 이 세그먼트와 앞뒤 세그먼트에서 만든다."""
+class SelectionRequest(BaseModel):
+    """세그먼트 안의 선택 위치. 분석·번역·단어 저장 요청이 함께 쓴다."""
 
     document_id: uuid.UUID
     segment_id: uuid.UUID
@@ -222,13 +223,18 @@ class AnalysisRequest(BaseModel):
     end_offset: int = Field(
         gt=0, description="선택 끝 위치(포함하지 않음). start_offset과 같은 코드 포인트 기준"
     )
-    target_language: TargetLanguage = "ko"
 
     @model_validator(mode="after")
-    def offsets_in_order(self) -> "AnalysisRequest":
+    def offsets_in_order(self) -> "SelectionRequest":
         if self.end_offset <= self.start_offset:
             raise ValueError("end_offset은 start_offset보다 커야 한다")
         return self
+
+
+class AnalysisRequest(SelectionRequest):
+    """선택 영역 분석 요청. 문맥은 서버가 이 세그먼트와 앞뒤 세그먼트에서 만든다."""
+
+    target_language: TargetLanguage = "ko"
 
 
 class AnalysisInfo(BaseModel):
@@ -419,3 +425,158 @@ class FullTranslationStatus(BaseModel):
         description="중단 지점: 아직 번역하지 않은 첫 문단의 segment_index. 없으면 null"
     )
     segments: list[SegmentTranslationState] = Field(description="segment_index 순")
+
+
+# --- 어휘·복습(PRD 2.5, 2.6) -----------------------------------------------------------------
+
+VocabularyStatus = Literal["NEW", "LEARNING", "MASTERED"]
+ReviewRating = Literal["AGAIN", "HARD", "GOOD", "EASY"]
+Text = Annotated[str, AfterValidator(reject_nul)]
+
+
+def reject_nul_in_items(items: list[BaseModel]) -> list[BaseModel]:
+    reject_nul_in_json([item.model_dump() for item in items])
+    return items
+
+
+class VocabularyCreate(SelectionRequest):
+    """단어 저장 요청: 선택 위치와 POST /ai/word-analysis 응답의 분석 결과(같은 필드 이름).
+
+    분석 응답 객체를 선택 위치와 함께 펼쳐 보내면 된다. 여기 없는 필드(similar_words, context,
+    cached 등)는 무시한다. 원문 문장은 클라이언트 값을 받지 않고 서버가 세그먼트에서 만든다.
+    selected_text는 한 단어여야 한다(단어 분석과 같은 검사). AI를 부르지 않는다.
+    """
+
+    lemma: Annotated[
+        str,
+        Field(
+            min_length=1,
+            description="기본형. 같은 사용자의 단어는 기본형을 정규화한 값(NFC, 앞뒤 공백 제거, "
+            "소문자)이 같으면 한 단어로 본다",
+        ),
+        AfterValidator(reject_nul),
+    ]
+    part_of_speech: Annotated[Text, Field(max_length=32)] | None = None
+    contextual_meaning: Text | None = Field(
+        default=None, description="이 문맥에서의 의미. 이번 저장의 문맥(contexts)에 저장한다"
+    )
+    dictionary_definition: Text | None = None
+    etymology: Text | None = None
+    etymology_uncertain: bool = Field(
+        default=False,
+        description="어원이 확실하지 않다는 AI 표시. true면 어원을 사실로 단정하지 않는다",
+    )
+    related_words: Annotated[
+        list[RelatedWord], Field(max_length=50), AfterValidator(reject_nul_in_items)
+    ] = []
+    example_sentences: Annotated[
+        list[ExampleSentence], Field(max_length=50), AfterValidator(reject_nul_in_items)
+    ] = []
+    note: Text | None = Field(default=None, description="사용자 메모")
+
+
+class VocabularyContextRead(BaseModel):
+    """단어가 나온 문맥 하나(출처와 원문 문장)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    document_id: uuid.UUID
+    segment_id: uuid.UUID | None = Field(
+        description="단어가 나온 세그먼트. 문서를 재처리해 세그먼트가 바뀌면 null"
+    )
+    start_offset: int | None = Field(
+        description="세그먼트 original_text 안의 단어 시작 위치. 유니코드 코드 포인트(Python "
+        "문자열 인덱스) 기준이며 JavaScript 문자열 인덱스(UTF-16 코드 단위)와는 BMP 밖 글자가 "
+        "있으면 다르다"
+    )
+    end_offset: int | None = Field(
+        description="단어 끝 위치(포함하지 않음). start_offset과 같은 코드 포인트 기준"
+    )
+    original_sentence: str = Field(description="단어가 든 문장. 서버가 세그먼트 원문에서 만든다")
+    contextual_meaning: str | None = Field(description="이 문맥에서의 의미")
+    created_at: datetime
+
+
+class VocabularyRead(BaseModel):
+    """저장한 단어(PRD 2.5). 분석 결과는 처음 저장할 때의 값이다."""
+
+    id: uuid.UUID
+    term: str = Field(description="처음 저장한 단어(선택 텍스트, 앞뒤 공백 제거)")
+    lemma: str = Field(description="기본형")
+    part_of_speech: str | None
+    dictionary_definition: str | None
+    etymology: str | None
+    etymology_uncertain: bool
+    related_words: list[RelatedWord]
+    example_sentences: list[ExampleSentence]
+    note: str | None = Field(description="사용자 메모")
+    status: VocabularyStatus = Field(
+        description="학습 상태. NEW: 신규, LEARNING: 학습 중, MASTERED: 숙달"
+    )
+    review_step: int = Field(
+        description="지금 복습 간격의 단계(0~4, 간격 1·3·7·14·30일). 규칙은 backend/README.md"
+    )
+    next_review_at: datetime = Field(
+        description="다음 복습 시각. 이 시각이 지나면 오늘의 복습에 나온다"
+    )
+    context_count: int = Field(description="저장한 문맥 수")
+    ai_generated: bool = Field(
+        default=True,
+        description="항상 true. 품사·의미·어원·관련 단어·예문은 AI가 만든 설명이다"
+        "(PRD 12장 원칙 6)",
+    )
+    created_at: datetime
+
+
+class VocabularyDetail(VocabularyRead):
+    contexts: list[VocabularyContextRead] = Field(description="저장한 문맥(저장한 순서)")
+
+
+class VocabularySaveResult(BaseModel):
+    outcome: Literal["CREATED", "CONTEXT_ADDED", "ALREADY_SAVED"] = Field(
+        description="CREATED: 새 단어(201), CONTEXT_ADDED: 이미 있는 단어에 문맥만 더함(200), "
+        "ALREADY_SAVED: 같은 위치를 이미 저장함(200, 바뀐 것 없음)"
+    )
+    context_id: uuid.UUID = Field(description="이번 위치의 문맥")
+    vocabulary: VocabularyDetail
+
+
+class VocabularyPage(BaseModel):
+    items: list[VocabularyRead]
+    total: int = Field(description="필터에 맞는 본인 단어 수")
+
+
+class ReviewQueue(BaseModel):
+    """오늘의 복습: 복습 시각이 지난 본인 단어."""
+
+    items: list[VocabularyDetail] = Field(description="복습 시각이 오래된 순으로 최대 limit개")
+    total_due: int = Field(description="복습 시각이 지난 본인 단어 전체 수")
+    limit: int = Field(
+        description="한 번에 돌려주는 최대 수. user_preferences.daily_review_limit, 없으면 "
+        "REVIEW_DAILY_LIMIT"
+    )
+
+
+class ReviewCreate(BaseModel):
+    vocabulary_id: uuid.UUID
+    rating: ReviewRating = Field(
+        description="AGAIN: 기억하지 못함, HARD: 어렵게 기억함, GOOD: 생각한 후 기억함, "
+        "EASY: 바로 기억함"
+    )
+
+
+class ReviewRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    vocabulary_id: uuid.UUID
+    rating: ReviewRating
+    reviewed_at: datetime
+    next_review_at: datetime
+    interval_days: int = Field(description="이번 평가로 정한 복습 간격(일)")
+
+
+class ReviewResult(BaseModel):
+    review: ReviewRead
+    vocabulary: VocabularyRead = Field(description="평가를 반영한 단어(학습 상태·다음 복습 시각)")

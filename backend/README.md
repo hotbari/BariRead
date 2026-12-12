@@ -57,6 +57,8 @@ Postgres에서 `upgrade head`를 실행하면 마이그레이션 `0002`가 이 �
 | `AI_RESERVED_INTERACTIVE_CALLS` | 아니오 | 전체 번역(배경 호출)이 위 두 상한 각각에서 비워 두는 대화형 호출(단어·문장 분석, 선택 번역) 자리 수. 기본값 `1`(기본 상한에서 전체 번역은 사용자별 3, 프로세스 전체 15까지). 두 상한보다 작아야 하며 아니면 앱이 시작되지 않는다. `0`이면 전체 번역도 상한을 다 쓴다. |
 | `FULL_TRANSLATION_CONCURRENCY` | 아니오 | 전체 번역에서 문서 하나의 문단을 동시에 번역하는 수. 기본값 `2`. |
 | `FULL_TRANSLATION_MAX_JOBS` | 아니오 | 한 프로세스에서 동시에 도는 전체 번역 작업 수. 나머지는 차례를 기다린다. 기본값 `2`. |
+| `VOCABULARY_MAX_CHARS` | 아니오 | 단어 저장의 `contextual_meaning`·`dictionary_definition`·`etymology`·`note` 각각과 `related_words`·`example_sentences`(JSON으로 쓴 길이)의 최대 글자 수. 넘으면 `413`. 기본값 `4000`. 단어(`selected_text`)와 기본형(`lemma`)은 `AI_WORD_MAX_CHARS`를 따른다. |
+| `REVIEW_DAILY_LIMIT` | 아니오 | 오늘의 복습이 한 번에 돌려주는 단어 수. 사용자의 `user_preferences.daily_review_limit`이 있으면 그 값을 쓴다. 기본값 `20`. |
 | `FULL_TRANSLATION_STALE_SECONDS` | 아니오 | 진행 기록이 이 시간(초) 넘게 없는 전체 번역 작업은 멈춘 것으로 보고 재요청을 받는다. 문단 하나의 최악 처리 시간(호출 자리 대기 60초 + `AI_TIMEOUT_SECONDS`의 네 배)보다 길게 둔다. 기본값 `300`. |
 
 ## API
@@ -85,6 +87,12 @@ API 경로는 `/api/v1` 아래에 둔다.
 | GET | `/api/v1/translations` | Bearer | `200 {"items": [...], "total": n}` 본인 번역(최근순). `document_id`·`segment_id` 필터, `limit`(1~100, 기본 50)·`offset` |
 | POST | `/api/v1/translations/full` | Bearer | `202` 전체 번역 진행 상태. JSON `{"document_id", "target_language"?, "retry_failed"?, "segment_ids"?}`. 응답 뒤 백그라운드에서 문단 단위로 번역한다. 이미 진행 중이면 `409` |
 | GET | `/api/v1/translations/full/{document_id}` | Bearer | `200` 전체 번역 진행 상태(문단 수와 문단별 상태) |
+| POST | `/api/v1/vocabulary` | Bearer | 새 단어면 `201`, 이미 있는 단어에 문맥만 더했거나 같은 위치를 이미 저장했으면 `200`. 선택 위치와 단어 분석 결과(아래 "어휘와 복습") |
+| GET | `/api/v1/vocabulary` | Bearer | `200 {"items": [...], "total": n}` 본인 단어(최근 저장순). `status`(`NEW`·`LEARNING`·`MASTERED`)·`q`(단어·기본형 부분 일치) 필터, `limit`(1~100, 기본 50)·`offset` |
+| GET | `/api/v1/vocabulary/{id}` | Bearer | `200` 단어와 저장한 모든 문맥 |
+| DELETE | `/api/v1/vocabulary/{id}` | Bearer | `204`. 문맥·복습 기록도 함께 지운다 |
+| GET | `/api/v1/reviews/today` | Bearer | `200 {"items": [...], "total_due": n, "limit": n}` 복습 시각이 지난 본인 단어(오래된 순) |
+| POST | `/api/v1/reviews` | Bearer | `201` 평가 기록과 바뀐 단어. JSON `{"vocabulary_id", "rating"}`(`AGAIN`·`HARD`·`GOOD`·`EASY`). 복습 시각 전이면 `409` |
 
 요청·응답의 정확한 형태는 `openapi.json`(아래 "API 계약")이 기준이다. 없는 리소스와 다른 사용자의
 리소스는 구분하지 않고 모두 `404`다. 오류 본문은 `{"detail": "..."}`이며, 요청 값 검증 실패(`422`)는
@@ -131,6 +139,9 @@ FastAPI 기본 형식(`detail` 배열)이다. AI 호출 오류는 여기에 `cod
   동시에 두 번 처리되지 않는다. 추출(파일 읽기·네트워크)은 트랜잭션 밖에서 하고, 결과는 문서 행을 잠근
   한 트랜잭션에서 기존 세그먼트·본문을 지우고 새로 넣은 뒤 `READY`로 바꾼다. 중간에 실패하면 모두
   되돌리므로 부분 결과가 남지 않는다. 처리 도중 문서가 지워졌거나 다른 처리가 다시 잡았으면 결과를 버린다.
+  이 트랜잭션은 전체 번역 작업 행(`full_translation_jobs`)을 세그먼트보다 먼저 지운다. 전체 번역의 문단
+  저장이 작업 행 → 세그먼트 순서로 잠그므로, 같은 순서여야 번역 중 재처리가 교착(`DeadlockDetected`)으로
+  `FAILED`가 되지 않는다.
 - 실패하면 `FAILED`와 함께 `failure_code`·`failure_message`(사용자에게 보여 줄 문장)를 남긴다. 원본
   PDF 파일과 이전에 성공한 세그먼트·본문은 지우지 않는다(웹 페이지가 사라져 재처리가 실패해도 이미
   추출한 본문을 잃지 않게).
@@ -395,6 +406,58 @@ PRD 2.4 전체 번역, 6.4 번역 요청, 9.3 AI 품질. 코드는 `app/ai/promp
 | `SEGMENT_TOO_LONG` | `AI_PARAGRAPH_MAX_CHARS`보다 긴 문단(AI에 보내지 않음) |
 | `INTERNAL_ERROR` | 예상하지 못한 서버 오류(로그에 남는다) |
 
+### 어휘와 복습
+
+PRD 2.5 어휘 저장, 2.6 어휘 복습. 코드는 `app/services/vocabulary.py`(저장·단어장),
+`app/services/reviews.py`(오늘의 복습·평가 기록), `app/services/spaced_repetition.py`(일정 계산, DB를 모른다),
+`app/api/vocabulary.py`. 저장과 복습은 AI를 부르지 않는다.
+
+- 저장 요청(`POST /vocabulary`): 선택 위치(`document_id`, `segment_id`, `selected_text`, `start_offset`,
+  `end_offset`, 분석 요청과 같은 코드 포인트 기준)와 단어 분석 결과(`lemma`, `part_of_speech`,
+  `contextual_meaning`, `dictionary_definition`, `etymology`, `etymology_uncertain`, `related_words`,
+  `example_sentences`, `POST /ai/word-analysis` 응답과 같은 이름), 사용자 메모 `note`. 분석 응답을 선택
+  위치와 함께 그대로 펼쳐 보내면 되며 나머지 필드(`similar_words`, `context` 등)는 무시한다. `lemma`만
+  필수다.
+- 검사와 원문 문장: 단어 분석과 같은 함수로 본인 문서의 세그먼트인지(아니면 `404`), `READY`인지(아니면
+  `409`), 그 위치의 텍스트가 `selected_text`와 같고 한 단어인지(아니면 `422`) 확인한다. 원문 문장
+  (`original_sentence`)은 클라이언트 값을 받지 않고 서버가 세그먼트 원문과 위치로 만든다(분석 문맥의
+  `sentence`와 같다). 단어·기본형이 `AI_WORD_MAX_CHARS`, 긴 필드가 `VOCABULARY_MAX_CHARS`를 넘으면 `413`,
+  `part_of_speech`가 32자를 넘거나 목록이 50개를 넘으면 `422`다.
+- 중복과 문맥 축적: 같은 사용자의 단어는 기본형을 정규화한 값(`normalized_lemma`)이 같으면 한 행이다.
+  정규화는 **유니코드 NFC 정규화 → 앞뒤 공백 제거 → 소문자(Python `str.lower`)**다. 예를 들어 `Swell`과
+  ` swell `은 같고, 표면형이 달라도(`swollen`, `swells`) 기본형이 같으면 같은 단어다. 표면형이 같아도
+  기본형이 다르면(`left`: `leave`/`left`) 다른 단어다. 이미 있는 단어를 다른 위치에서 저장하면 새 행 없이
+  `vocabulary_contexts`에 문맥(출처 문서·세그먼트·위치, 원문 문장, 문맥상 의미)만 더하고 단어 정보(분석
+  결과·메모)는 처음 저장한 값을 유지한다. 같은 세그먼트의 같은 시작 위치를 다시 저장하면 아무것도 바뀌지
+  않는다. 응답의 `outcome`이 `CREATED`(`201`)·`CONTEXT_ADDED`(`200`)·`ALREADY_SAVED`(`200`)로 구분한다.
+  `(user_id, normalized_lemma)`·`(vocabulary_id, segment_id, start_offset)` UNIQUE 제약과
+  `INSERT … ON CONFLICT`로 넣으므로 같은 단어를 동시에 저장해도 단어 행은 하나다.
+- 삭제: 단어를 지우면 문맥·복습 기록이 FK(`ON DELETE CASCADE`)로 함께 지워진다. 문서를 지우면 그
+  문서의 문맥만 지워지고 단어는 남는다. 재처리로 세그먼트가 바뀌면 문맥의 `segment_id`가 null이 된다
+  (원문 문장은 남는다).
+- 복습 일정: 단계별 간격은 1·3·7·14·30일이다. 저장한 단어는 신규(`NEW`)·1단계이며 첫 복습은 저장 시각의
+  하루 뒤다. 복습 시각(`next_review_at`)이 지난 단어가 오늘의 복습에 나온다(날짜가 아니라 시각으로
+  비교한다). 평가하면 평가 시각 + 새 단계의 간격이 다음 복습 시각이 되고 `vocabulary_reviews`에
+  평가·평가 시각·다음 복습 시각·간격을 남긴다.
+
+| 평가 | 다음 단계 | 학습 상태 |
+|---|---|---|
+| `AGAIN`(다시 학습) | 1단계(1일) | `LEARNING` |
+| `HARD`(어려움) | 같은 단계 | `NEW`면 `LEARNING`, 그 밖에는 그대로 |
+| `GOOD`(보통) | 한 단계 위 | 5단계(30일)를 넘으면 `MASTERED`(5단계에 머문다), 아니면 `LEARNING` |
+| `EASY`(쉬움) | 두 단계 위 | `GOOD`과 같다 |
+
+  매번 `GOOD`이면 저장 다음 날 → 3일 → 7일 → 14일 → 30일 간격으로 복습하고, 30일 간격 복습을 `GOOD`
+  이상으로 넘기면 숙달이다. 숙달 단어도 30일마다 다시 나오며 `AGAIN`이면 1단계·`LEARNING`으로 돌아간다.
+  응답의 `review_step`은 0부터 센 단계 번호(0~4)다.
+- 오늘의 복습(`GET /reviews/today`): 복습 시각이 오래된 순으로 `user_preferences.daily_review_limit`(없으면
+  `REVIEW_DAILY_LIMIT`)개까지 문맥과 함께 돌려주고, `total_due`에 복습할 단어 전체 수를 준다.
+- 동시·재전송 평가: 평가는 단어 행을 잠근 뒤 아직 복습 시각 전이면 `409`로 거절한다. 평가가 다음 복습
+  시각을 미래로 옮기므로 같은 단어를 동시에 두 번 평가하거나 응답을 못 받고 다시 보내도 일정은 한 번만
+  넘어간다.
+- 시각: 저장·평가 시각은 FastAPI 의존성 `get_now`(`app/api/common.py`)에서 받는다. 테스트는
+  `app.dependency_overrides[get_now]`로 시각을 고정한다.
+
 ### API 계약(OpenAPI 스냅샷)
 
 `openapi.json`은 앱의 OpenAPI 스키마 스냅샷이며 `web`과의 API 계약이다. `tests/test_openapi.py`가
@@ -444,6 +507,12 @@ audience `authenticated`, 만료(`exp`)와 `sub`(UUID) 존재를 검증하고, �
   - `0006`: `translations`의 `cache_key`(`(user_id, cache_key)` UNIQUE)·`prompt_version`·`terms`·`context`,
     `document_segments.translation_status`(CHECK `DONE`·`FAILED`)·`translation_failure_code`,
     `full_translation_jobs`(문서당 한 행, RLS 본인 행 읽기만), `ai_usage.no_response`
+  - `0007`: `vocabulary.normalized_lemma`(`(user_id, term)` UNIQUE를 `(user_id, normalized_lemma)` UNIQUE로
+    교체, 기존 행은 `lemma` 또는 `term`으로 채움)·`note`·`etymology_uncertain`·`review_step`(CHECK `>= 0`),
+    `vocabulary.next_review_at` NOT NULL(기존 빈 값은 `created_at` 다음 날),
+    `vocabulary_contexts.start_offset`·`end_offset`·`created_at`과 `(vocabulary_id, segment_id, start_offset)`
+    UNIQUE. 새 테이블은 없어 RLS는 `0002` 정책 그대로다. 되돌릴 때 기본형이 달라 따로 저장된 같은 표면형이
+    있으면 `(user_id, term)` UNIQUE를 다시 만들지 못해 실패한다.
 - 스키마를 바꿀 때: 모델을 고치고 `uv run alembic revision --autogenerate -m "..."`로 초안을 만든
   뒤 검토해서 커밋한다.
 - `users`에는 `password_hash`가 없다(Supabase Auth가 관리). `users.id`는 Supabase
@@ -473,7 +542,7 @@ Supabase 대체물을 깐 뒤 마이그레이션을 적용한다. 마이그레�
 Supabase가 요청마다 하듯 `SET LOCAL ROLE authenticated`와 `request.jwt.claims`를 설정하고 쿼리한다.
 
 API 테스트(`test_users.py`, `test_documents.py`, `test_reading_sessions.py`, `test_processing.py`, `test_ai_api.py`,
-`test_translations.py`)는
+`test_translations.py`, `test_vocabulary.py`)는
 모듈마다 마이그레이션을 마친 database 하나를 쓰고 테스트마다 새 사용자 id로 데이터를 가른다. 로컬 저장소는 테스트별 임시
 디렉터리를 쓰고, Supabase Storage는 `tests/fake_supabase.py`의 httpx 모킹으로만 검증한다(실제 프로젝트에
 접속하지 않는다).
@@ -484,8 +553,12 @@ SDK HTTP 계층(`httpx2`)을 `MockTransport`로 바꿔 요청 형태, 정상 응
 429·5xx·연결 실패, 4xx, 시간 초과를 흉내 낸다. `test_ai_api.py`는 실제 Postgres에서 분석 API·캐시·사용량·
 일일 한도(동시 요청 포함), 응답 없는 실패의 한도 산입, 동시 호출 상한(`AI_BUSY`)을 검증한다.
 `test_translations.py`는 선택 번역·캐시·조회, 전체 번역(부분 실패와 재요청, 일일 한도 중단과 이어 하기,
-멈춘 작업, 동시 요청, 문단 동시 수 상한)을 검증하고, 요청이 번역을 기다리지 않고 돌아오는지는
-`tests/live_server.py`의 실제 서버로 확인한다.
+멈춘 작업, 동시 요청, 문단 동시 수 상한, 번역 중 재처리의 교착)을 검증하고, 요청이 번역을 기다리지 않고
+돌아오는지는 `tests/live_server.py`의 실제 서버로 확인한다.
+
+`test_vocabulary.py`는 실제 Postgres에서 단어 저장·문맥 축적(동시 저장 포함)·단어장 조회·삭제 정리,
+오늘의 복습·평가 기록(동시·재전송 평가 포함)·학습 상태 전이를 `get_now`로 시각을 고정해 검증한다.
+`test_spaced_repetition.py`는 DB 없이 위 "어휘와 복습"의 간격·평가 규칙을 검사한다.
 
 문서 처리 테스트는 외부 네트워크를 쓰지 않는다.
 
