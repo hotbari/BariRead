@@ -74,7 +74,9 @@ describe("웹 본문 텍스트 선택", () => {
     selectText(screen.getByText("The river bank flows."), "river");
 
     const bar = await screen.findByRole("toolbar", { name: "선택 영역 작업" });
-    expect(Array.from(bar.querySelectorAll("button"), (b) => b.textContent)).toEqual(["단어 분석"]);
+    expect(Array.from(bar.querySelectorAll("button"))
+        .filter((b) => !b.closest('[role="group"]'))
+        .map((b) => b.textContent)).toEqual(["단어 분석"]);
     expect(analysis.run).not.toHaveBeenCalled();
   });
 
@@ -111,7 +113,9 @@ describe("웹 본문 텍스트 선택", () => {
     selectText(screen.getByText("It rained. The river bank flows slowly."), "The river bank flows slowly.");
 
     const bar = await screen.findByRole("toolbar");
-    expect(Array.from(bar.querySelectorAll("button"), (b) => b.textContent)).toEqual(["문장 분석", "번역"]);
+    expect(Array.from(bar.querySelectorAll("button"))
+        .filter((b) => !b.closest('[role="group"]'))
+        .map((b) => b.textContent)).toEqual(["문장 분석", "번역"]);
 
     await userEvent.setup().click(screen.getByRole("button", { name: "번역" }));
     expect(analysis.run).toHaveBeenCalledWith({
@@ -125,7 +129,9 @@ describe("웹 본문 텍스트 선택", () => {
     selectText(screen.getByText("It rained. We stayed home all day."), "It rained. We stayed home all day.");
 
     const bar = await screen.findByRole("toolbar");
-    expect(Array.from(bar.querySelectorAll("button"), (b) => b.textContent)).toEqual(["번역"]);
+    expect(Array.from(bar.querySelectorAll("button"))
+        .filter((b) => !b.closest('[role="group"]'))
+        .map((b) => b.textContent)).toEqual(["번역"]);
   });
 
   it("앞에 이모지(서로게이트 쌍)가 있어도 오프셋은 코드 포인트 기준으로 보낸다", async () => {

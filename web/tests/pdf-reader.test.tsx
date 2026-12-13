@@ -217,7 +217,9 @@ describe("PdfReader 텍스트 선택·문단 번역", () => {
 
     selectInLayer(["The quick", "brown fox jumps"], [0, 4], [1, 9]);
     const bar = await screen.findByRole("toolbar", { name: "선택 영역 작업" });
-    expect(Array.from(bar.querySelectorAll("button"), (b) => b.textContent)).toEqual(["문장 분석", "번역"]);
+    expect(Array.from(bar.querySelectorAll("button"))
+        .filter((b) => !b.closest('[role="group"]'))
+        .map((b) => b.textContent)).toEqual(["문장 분석", "번역"]);
     expect(analysis.run).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "문장 분석" }));
@@ -237,7 +239,9 @@ describe("PdfReader 텍스트 선택·문단 번역", () => {
     selectInLayer(["The quick brown fox"], [0, 4], [0, 9]);
 
     const bar = await screen.findByRole("toolbar");
-    expect(Array.from(bar.querySelectorAll("button"), (b) => b.textContent)).toEqual(["단어 분석"]);
+    expect(Array.from(bar.querySelectorAll("button"))
+        .filter((b) => !b.closest('[role="group"]'))
+        .map((b) => b.textContent)).toEqual(["단어 분석"]);
   });
 
   it("현재 페이지 세그먼트에 없는 글(다른 페이지의 글)은 액션 바를 띄우지 않는다", async () => {

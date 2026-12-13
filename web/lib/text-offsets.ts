@@ -35,3 +35,12 @@ export function snapToCodePointBoundary(text: string, utf16Index: number, direct
 export function codePointLength(text: string): number {
   return toCodePointIndex(text, text.length);
 }
+
+/** `text`의 코드 포인트 인덱스를 UTF-16 인덱스로 바꾼다(`toCodePointIndex`의 역). 글 길이를 넘으면 글 끝으로 본다. */
+export function toUtf16Index(text: string, codePointIndex: number): number {
+  let index = 0;
+  for (let count = 0; count < codePointIndex && index < text.length; count++) {
+    index += isHighSurrogate(text.charCodeAt(index)) && isLowSurrogate(text.charCodeAt(index + 1)) ? 2 : 1;
+  }
+  return index;
+}

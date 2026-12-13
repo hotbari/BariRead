@@ -1,16 +1,19 @@
 "use client";
 
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, NotebookText } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import { AnalysisPanel } from "@/components/reader/analysis-panel";
+import { AnnotationSheet } from "@/components/reader/annotation-sheet";
 import { PdfReader } from "@/components/reader/pdf-reader";
 import { TranslationToolbar } from "@/components/reader/translation-toolbar";
 import { WebReader } from "@/components/reader/web-reader";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { useAnalysis } from "@/hooks/use-analysis";
 import { useFullTranslation } from "@/hooks/use-full-translation";
+import { useReaderNotes } from "@/hooks/use-reader-notes";
 import { useReadingProgress } from "@/hooks/use-reading-progress";
 import { useSegments } from "@/hooks/use-segments";
 import { useVisiblePolling } from "@/hooks/use-visible-polling";
@@ -22,7 +25,8 @@ const POLL_INTERVAL_MS = 5000;
 
 type Load = { phase: "loading" } | { phase: "missing" } | { phase: "error" } | { phase: "ready"; document: DocumentRead };
 
-export function ReaderView({ documentId }: { documentId: string }) {
+/** `focusAnnotationId`: 메모 목록에서 눌러 넘어온 주석. 있으면 저장된 독서 위치 대신 그 주석 위치로 연다. */
+export function ReaderView({ documentId, focusAnnotationId = null }: { documentId: string; focusAnnotationId?: string | null }) {
   const [load, setLoad] = useState<Load>({ phase: "loading" });
 
   useEffect(() => {
@@ -62,7 +66,7 @@ export function ReaderView({ documentId }: { documentId: string }) {
       </div>
     );
   }
-  return <ReaderBody document={document} />;
+  return <ReaderBody document={document} focusAnnotationId={focusAnnotationId} />;
 }
 
 function BackLink() {
@@ -74,14 +78,15 @@ function BackLink() {
   );
 }
 
-function ReaderBody({ document }: { document: DocumentRead }) {
+function ReaderBody({ document, focusAnnotationId }: { document: DocumentRead; focusAnnotationId: string | null }) {
   const progress = useReadingProgress(document.id);
   const segments = useSegments(document);
   const analysis = useAnalysis(document.id);
   // 번역은 본문 처리가 끝난(READY) 문서만 요청할 수 있다. 상태 읽기는 번역 요청이 아니므로 열 때 한 번 한다.
   const translation = useFullTranslation(document.id, document.status === "READY", segments.reload);
-  const sheetOpen = analysis.state.phase !== "idle";
-  const readerProps = { document, progress, segments, analysis, translation };
+  const notes = useReaderNotes(document.id, analysis, segments, focusAnnotationId);
+  const sheetOpen = analysis.state.phase !== "idle" || notes.editor !== null;
+  const readerProps = { document, progress, segments, analysis, translation, notes };
 
   return (
     <div className="flex flex-col gap-4">
@@ -96,13 +101,34 @@ function ReaderBody({ document }: { document: DocumentRead }) {
           {document.author && <span className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{document.author}</span>}
         </div>
         {document.status === "READY" && <TranslationToolbar translation={translation} />}
+        <Link
+          href={`/documents/${document.id}/notes`}
+          className="inline-flex min-h-11 w-fit items-center gap-1.5 text-sm font-medium underline-offset-4 hover:underline"
+        >
+          <NotebookText aria-hidden className="size-4" />
+          이 문서의 하이라이트·메모
+        </Link>
+        {notes.annotations.phase === "error" && (
+          <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+            <p>하이라이트와 메모를 불러오지 못했습니다.</p>
+            <Button type="button" variant="outline" className="h-11 px-4" onClick={notes.annotations.reload}>
+              다시 시도
+            </Button>
+          </div>
+        )}
+        {notes.focus.state === "missing" && (
+          <p role="status" className="text-sm text-muted-foreground">
+            선택한 메모의 원문 위치를 찾을 수 없습니다. 문서를 다시 처리하면서 위치가 바뀌었을 수 있습니다.
+          </p>
+        )}
       </header>
       {/* PC: 원문 중앙 + 우측 분석 패널(좌측 목차는 아직 없다). 모바일: 패널은 하단 시트로 뜨므로 시트 높이만큼 아래 여백을 둬 선택한 글을 시트 위로 올릴 수 있게 한다. */}
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <article aria-label="원문" className={sheetOpen ? "min-w-0 max-lg:pb-[50dvh]" : "min-w-0"}>
           {document.document_type === "PDF" ? <PdfReader {...readerProps} /> : <WebReader {...readerProps} />}
         </article>
-        <AnalysisPanel controller={analysis} documentId={document.id} />
+        {/* 하이라이트·메모 시트와 분석 패널은 같은 자리를 쓰므로 한 번에 하나만 보인다(시트를 열 때 분석 패널은 닫힌다). */}
+        {notes.editor ? <AnnotationSheet notes={notes} /> : <AnalysisPanel controller={analysis} documentId={document.id} />}
       </div>
     </div>
   );

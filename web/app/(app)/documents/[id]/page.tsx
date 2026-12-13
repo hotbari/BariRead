@@ -2,9 +2,10 @@ import { Suspense } from "react";
 
 import { ReaderView } from "@/components/reader/reader-view";
 
-async function Reader({ params }: PageProps<"/documents/[id]">) {
+async function Reader({ params, searchParams }: PageProps<"/documents/[id]">) {
   const { id } = await params;
-  return <ReaderView key={id} documentId={id} />;
+  const { annotation } = await searchParams;
+  return <ReaderView key={id} documentId={id} focusAnnotationId={typeof annotation === "string" ? annotation : null} />;
 }
 
 export default function DocumentReaderPage(props: PageProps<"/documents/[id]">) {

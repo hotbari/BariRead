@@ -6,11 +6,19 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { AiNotice } from "@/components/reader/analysis-results";
-import { ContextSection, WordExplanation } from "@/components/vocabulary/word-details";
+import { ContextSection, WordExplanation, WordNote } from "@/components/vocabulary/word-details";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useDocumentTitles } from "@/hooks/use-document-titles";
-import { deleteVocabulary, describeVocabularyError, getVocabulary, type VocabularyDetail } from "@/lib/api/vocabulary";
+import {
+  deleteVocabulary,
+  deleteVocabularyContext,
+  describeVocabularyError,
+  getVocabulary,
+  updateVocabularyNote,
+  type VocabularyContext,
+  type VocabularyDetail,
+} from "@/lib/api/vocabulary";
 import { formatDate } from "@/lib/document-display";
 import { VOCABULARY_STATUS_LABELS } from "@/lib/vocabulary-display";
 
@@ -58,6 +66,29 @@ export function VocabularyDetailView({ vocabularyId }: { vocabularyId: string })
     }
   }
 
+  /** 메모를 저장한다. 서버가 돌려준 단어 상세로 화면을 바꾼다(실패하면 던져 입력을 유지한다). */
+  async function handleSaveNote(note: string | null) {
+    const word = await updateVocabularyNote(vocabularyId, note);
+    setLoad({ phase: "ready", word });
+  }
+
+  /** 문맥 하나를 지운다. 마지막 문맥이어도 단어는 남으므로 화면에서 그 문맥만 뺀다. */
+  async function handleDeleteContext(context: VocabularyContext) {
+    await deleteVocabularyContext(vocabularyId, context.id);
+    setLoad((prev) =>
+      prev.phase === "ready"
+        ? {
+            phase: "ready",
+            word: {
+              ...prev.word,
+              contexts: prev.word.contexts.filter((c) => c.id !== context.id),
+              context_count: Math.max(prev.word.context_count - 1, 0),
+            },
+          }
+        : prev,
+    );
+  }
+
   if (load.phase === "loading") {
     return (
       <p role="status" className="text-sm text-muted-foreground">
@@ -93,8 +124,8 @@ export function VocabularyDetailView({ vocabularyId }: { vocabularyId: string })
         </div>
       </header>
       <AiNotice />
-      <WordExplanation word={word} />
-      <ContextSection contexts={word.contexts} documentTitles={documentTitles} />
+      <WordExplanation word={word} note={<WordNote note={word.note} onSave={handleSaveNote} />} />
+      <ContextSection contexts={word.contexts} documentTitles={documentTitles} onDelete={handleDeleteContext} />
       <section aria-label="단어 삭제" className="flex flex-col gap-2 border-t pt-4">
         {!confirming ? (
           <Button type="button" variant="outline" className="h-11 w-fit gap-2 px-4" onClick={() => setConfirming(true)}>
