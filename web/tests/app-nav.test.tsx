@@ -14,7 +14,7 @@ describe.each([
   ["SideNav", SideNav, "주 메뉴"],
   ["BottomNav", BottomNav, "하단 메뉴"],
 ])("%s", (_name, Component, navLabel) => {
-  it("홈·문서 링크와 로그아웃 버튼만 보여 준다", () => {
+  it("홈·문서·단어장·복습 링크와 로그아웃 버튼만 보여 준다", () => {
     pathname = "/";
     render(<Component />);
 
@@ -22,6 +22,8 @@ describe.each([
     expect(links).toEqual([
       ["홈", "/"],
       ["문서", "/documents"],
+      ["단어장", "/vocabulary"],
+      ["복습", "/review"],
     ]);
     expect(screen.getByRole("button", { name: "로그아웃" })).toBeTruthy();
     expect(screen.getByRole("navigation", { name: navLabel })).toBeTruthy();
@@ -35,5 +37,17 @@ describe.each([
     const current = nav.filter((a) => a.getAttribute("aria-current") === "page");
     expect(current.map((a) => a.textContent)).toEqual(["문서"]);
     expect(within(document.body).getByRole("link", { name: "홈" }).getAttribute("aria-current")).toBeNull();
+  });
+
+  it.each([
+    ["/vocabulary", "단어장"],
+    ["/vocabulary/v1", "단어장"],
+    ["/review", "복습"],
+  ])("%s에서는 %s 링크만 현재 위치로 표시한다", (path, label) => {
+    pathname = path;
+    render(<Component />);
+
+    const current = screen.getAllByRole("link").filter((a) => a.getAttribute("aria-current") === "page");
+    expect(current.map((a) => a.textContent)).toEqual([label]);
   });
 });
