@@ -205,6 +205,77 @@ def test_annotation_migration_adds_position_and_color_check_and_reverts(pg_serve
         assert constraint_exists(db_url, "ck_annotations_color")
 
 
+def test_ai_cache_vocabulary_migration_keeps_document_cache_and_reverts(pg_server: URL) -> None:
+    # 0009: 문서 캐시는 그대로 두고 단어 캐시를 받을 수 있게 하며, 되돌리면 단어 캐시만 지우고
+    # 0008의 ai_cache(document_id NOT NULL, vocabulary_id 없음)로 돌아간다.
+    def ai_cache_columns(db_url: URL) -> dict[str, str]:
+        with psycopg.connect(libpq_dsn(db_url)) as conn:
+            rows = conn.execute(
+                "SELECT column_name, is_nullable FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = 'ai_cache'"
+            ).fetchall()
+        return dict(rows)
+
+    insert = (
+        "INSERT INTO ai_cache (user_id, document_id, kind, cache_key, model, prompt_version, "
+        "result) VALUES (%s, %s, 'word_analysis', %s, 'm', 'v', '{}')"
+    )
+    with fresh_database(pg_server) as db_url:
+        upgrade(db_url, "0008")
+        assert ai_cache_columns(db_url)["document_id"] == "NO"
+        assert "vocabulary_id" not in ai_cache_columns(db_url)
+        with psycopg.connect(libpq_dsn(db_url), autocommit=True) as conn:
+            user = conn.execute(
+                "INSERT INTO users (id, email) VALUES (gen_random_uuid(), 'a@example.com') "
+                "RETURNING id"
+            ).fetchone()[0]
+            doc = conn.execute(
+                "INSERT INTO documents (user_id, title, document_type) "
+                "VALUES (%s, 't', 'PDF') RETURNING id",
+                (user,),
+            ).fetchone()[0]
+            conn.execute(insert, (user, doc, "before"))
+
+        upgrade(db_url)
+        assert ai_cache_columns(db_url)["document_id"] == "YES"
+        assert constraint_exists(db_url, "ck_ai_cache_one_source")
+        with psycopg.connect(libpq_dsn(db_url), autocommit=True) as conn:
+            vocab = conn.execute(
+                "INSERT INTO vocabulary (user_id, term, normalized_lemma, next_review_at) "
+                "VALUES (%s, 'w', 'w', now()) RETURNING id",
+                (user,),
+            ).fetchone()[0]
+            conn.execute(
+                "INSERT INTO ai_cache (user_id, vocabulary_id, kind, cache_key, model, "
+                "prompt_version, result) "
+                "VALUES (%s, %s, 'personalized_examples', 'word', 'm', 'v', '{}')",
+                (user, vocab),
+            )
+            # 단어를 지우면 그 단어의 캐시도 지워진다.
+            conn.execute("DELETE FROM vocabulary WHERE id = %s", (vocab,))
+            assert conn.execute("SELECT cache_key FROM ai_cache").fetchall() == [("before",)]
+            vocab = conn.execute(
+                "INSERT INTO vocabulary (user_id, term, normalized_lemma, next_review_at) "
+                "VALUES (%s, 'w', 'w', now()) RETURNING id",
+                (user,),
+            ).fetchone()[0]
+            conn.execute(
+                "INSERT INTO ai_cache (user_id, vocabulary_id, kind, cache_key, model, "
+                "prompt_version, result) "
+                "VALUES (%s, %s, 'personalized_examples', 'word', 'm', 'v', '{}')",
+                (user, vocab),
+            )
+
+        downgrade(db_url, "0008")
+        assert ai_cache_columns(db_url)["document_id"] == "NO"
+        assert "vocabulary_id" not in ai_cache_columns(db_url)
+        assert not constraint_exists(db_url, "ck_ai_cache_one_source")
+        with psycopg.connect(libpq_dsn(db_url)) as conn:
+            assert conn.execute("SELECT cache_key FROM ai_cache").fetchall() == [("before",)]
+        upgrade(db_url)
+        assert constraint_exists(db_url, "ck_ai_cache_one_source")
+
+
 def test_lookup_indexes_exist(pg_server: URL) -> None:
     expected = {
         "ix_documents_user_id",
@@ -229,6 +300,7 @@ def test_lookup_indexes_exist(pg_server: URL) -> None:
         "ix_ai_usage_user_id_created_at",
         "uq_ai_cache_user_key",
         "ix_ai_cache_document_id",
+        "ix_ai_cache_vocabulary_id",
         "uq_translations_user_cache_key",
         "uq_full_translation_jobs_document",
         "ix_full_translation_jobs_user_id",
@@ -279,6 +351,17 @@ def test_lookup_indexes_exist(pg_server: URL) -> None:
             "INSERT INTO ai_usage (user_id, kind, model, input_tokens, cache_hit) "
             "VALUES (%(user)s, 'word_analysis', 'm', -1, false)",
             "ck_ai_usage_tokens",
+        ),
+        (
+            "INSERT INTO ai_cache (user_id, kind, cache_key, model, prompt_version, result) "
+            "VALUES (%(user)s, 'word_analysis', 'k', 'm', 'v', '{}')",
+            "ck_ai_cache_one_source",
+        ),
+        (
+            "INSERT INTO ai_cache (user_id, document_id, vocabulary_id, kind, cache_key, model, "
+            "prompt_version, result) "
+            "VALUES (%(user)s, %(doc)s, %(vocab)s, 'word_analysis', 'k', 'm', 'v', '{}')",
+            "ck_ai_cache_one_source",
         ),
         (
             "INSERT INTO document_segments (document_id, segment_index, original_text, "

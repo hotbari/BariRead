@@ -51,6 +51,8 @@ Postgres에서 `upgrade head`를 실행하면 마이그레이션 `0002`가 이 �
 | `AI_TRANSLATION_MAX_CHARS` | 아니오 | 선택 영역 번역의 선택 텍스트 최대 글자 수. 넘으면 `413`. 기본값 `2000`. |
 | `AI_PARAGRAPH_MAX_CHARS` | 아니오 | 전체 번역에서 문단 하나의 최대 글자 수. 넘는 문단은 AI에 보내지 않고 `SEGMENT_TOO_LONG`으로 실패시킨다. 기본값 `4000`. |
 | `AI_DAILY_REQUEST_LIMIT` | 아니오 | 사용자 한 명이 UTC 하루에 할 수 있는 AI 호출 수(캐시 적중 제외). 넘으면 `429`. 기본값 `200`. |
+| `AI_PERSONALIZED_EXAMPLE_COUNT` | 아니오 | 개인별 예문 한 번에 만드는 예문 수(1~10). 기본값 `3`. |
+| `AI_PERSONALIZED_EXAMPLE_MAX_CHARS` | 아니오 | 개인별 예문의 예문·번역 하나의 최대 글자 수. 넘는 예문이 있으면 검증 실패로 보고 다시 부른다. 기본값 `200`. |
 | `AI_DAILY_NO_RESPONSE_ALLOWANCE` | 아니오 | 공급자가 토큰을 돌려주지 않은 실패(연결 실패·5xx·시간 초과)를 하루 이만큼까지는 한도에 세지 않는다. 넘는 실패는 센다. 기본값 `20`. |
 | `AI_MAX_CONCURRENT_CALLS` | 아니오 | 한 프로세스에서 동시에 진행하는 AI 호출 수. 넘으면 `503 AI_BUSY`. 기본값 `16`. |
 | `AI_MAX_CONCURRENT_CALLS_PER_USER` | 아니오 | 사용자 한 명의 동시 AI 호출 수(프로세스 단위). 넘으면 `503 AI_BUSY`. 기본값 `4`. |
@@ -61,6 +63,7 @@ Postgres에서 `upgrade head`를 실행하면 마이그레이션 `0002`가 이 �
 | `ANNOTATION_TEXT_MAX_CHARS` | 아니오 | 하이라이트·메모의 선택 원문(`selected_text`) 최대 글자 수(코드 포인트). 넘으면 `413`. 기본값 `2000`. |
 | `ANNOTATION_NOTE_MAX_CHARS` | 아니오 | 하이라이트·메모의 메모(`note`) 최대 글자 수(코드 포인트). 넘으면 `413`. 기본값 `4000`. |
 | `REVIEW_DAILY_LIMIT` | 아니오 | 오늘의 복습이 한 번에 돌려주는 단어 수. 사용자의 `user_preferences.daily_review_limit`이 있으면 그 값을 쓴다. 기본값 `20`. |
+| `STATS_MISSED_WORDS_LIMIT` | 아니오 | 학습 통계의 자주 틀리는 단어(`AGAIN` 횟수 상위)로 돌려주는 최대 단어 수. 기본값 `10`. |
 | `FULL_TRANSLATION_STALE_SECONDS` | 아니오 | 진행 기록이 이 시간(초) 넘게 없는 전체 번역 작업은 멈춘 것으로 보고 재요청을 받는다. 문단 하나의 최악 처리 시간(호출 자리 대기 60초 + `AI_TIMEOUT_SECONDS`의 네 배)보다 길게 둔다. 기본값 `300`. |
 
 ## API
@@ -84,6 +87,7 @@ API 경로는 `/api/v1` 아래에 둔다.
 | PATCH | `/api/v1/reading-sessions/{id}` | Bearer | `200` 세션. JSON `{"last_position"?, "ended_at"?}`, 보낸 필드만 바뀐다 |
 | POST | `/api/v1/ai/word-analysis` | Bearer | `200` 단어 분석. JSON `{"document_id", "segment_id", "selected_text", "start_offset", "end_offset", "target_language"?}`(아래 "AI 분석") |
 | POST | `/api/v1/ai/sentence-analysis` | Bearer | `200` 문장 분석. 요청은 단어 분석과 같다 |
+| POST | `/api/v1/ai/personalized-examples` | Bearer | `200` 저장 단어의 개인별 예문. JSON `{"vocabulary_id", "target_language"?}`(아래 "개인별 예문"). 없거나 남의 단어면 `404` |
 | GET | `/api/v1/ai/usage` | Bearer | `200` 본인의 오늘(UTC) AI 사용량·한도·초기화 시각 |
 | POST | `/api/v1/translations` | Bearer | `200` 선택 영역 번역(원문과 번역문). 요청은 단어 분석과 같다(아래 "번역") |
 | GET | `/api/v1/translations` | Bearer | `200 {"items": [...], "total": n}` 본인 번역(최근순). `document_id`·`segment_id` 필터, `limit`(1~100, 기본 50)·`offset` |
@@ -102,6 +106,7 @@ API 경로는 `/api/v1` 아래에 둔다.
 | GET | `/api/v1/annotations/{id}` | Bearer | `200` 주석 |
 | PATCH | `/api/v1/annotations/{id}` | Bearer | `200` 주석. JSON `{"color"?, "note"?}`, 보낸 필드만 바뀐다 |
 | DELETE | `/api/v1/annotations/{id}` | Bearer | `204` |
+| GET | `/api/v1/stats/summary` | Bearer | `200` 본인 학습 통계: 저장 단어·상태별 수, 이번 주(UTC) 복습 수·성공률, 독서 활동, 자주 틀리는 단어(아래 "학습 통계") |
 
 요청·응답의 정확한 형태는 `openapi.json`(아래 "API 계약")이 기준이다. 없는 리소스와 다른 사용자의
 리소스는 구분하지 않고 모두 `404`다. 오류 본문은 `{"detail": "..."}`이며, 요청 값 검증 실패(`422`)는
@@ -298,7 +303,9 @@ PRD 2.3 선택 영역 분석과 6.4 AI 처리 설계. 코드는 `app/ai/`(공급
   나뉜다. 각 부분은 300자까지만 넣는다(문서 전체를 보내지 않는다).
 - 캐시: 사용자·종류·모델·effort·프롬프트 버전·목표 언어·선택 텍스트·문맥의 SHA-256이 같으면
   `ai_cache`의 결과를 돌려주고(`cached: true`) 공급자를 부르지 않는다. 키와 조회 모두 사용자별이라 다른
-  사용자의 캐시는 돌려주지 않는다. 문서를 지우면 그 문서로 만든 캐시도 지워진다. 만료는 없다.
+  사용자의 캐시는 돌려주지 않는다. 문서를 지우면 그 문서로 만든 캐시도 지워진다. 만료는 없다. 캐시 행은
+  만든 원천 하나(`document_id` 또는 `vocabulary_id`, CHECK `ck_ai_cache_one_source`)에 묶이며, 분석 캐시는
+  문서에, 개인별 예문 캐시는 저장 단어에 묶인다(아래 "개인별 예문").
 - 사용량(`ai_usage`): 분석 요청마다 한 행(사용자, 종류, 모델, 입력·출력 토큰, 캐시 적중 여부, 시각)을
   남긴다. 검증 실패 재시도까지 한 요청의 토큰은 합쳐 한 행이다. 공급자가 토큰을 돌려준 실패(거부·검증
   실패)도 기록하고 한도에 센다. 캐시 적중은 `cache_hit: true`, 토큰 0으로 남기고 한도에 세지 않는다.
@@ -503,6 +510,63 @@ AI를 부르지 않는다. 주석 하나는 문서·세그먼트·선택 원문�
   지워진다. 재처리로 세그먼트가 바뀌면 주석의 `segment_id`가 null이 되고(선택 원문·위치는 남는다) 문서별
   목록의 끝에 놓인다.
 
+### 학습 통계
+
+PRD 2.7 개인화·통계, Week 5 학습 통계. 코드는 `app/services/stats.py`, `app/api/stats.py`. AI를 부르지 않고
+새 테이블 없이 기존 행을 집계한다. 기록된 활동을 셀 뿐 사용자의 영어 수준을 진단하지 않는다(PRD 2.7).
+
+- 기준 시각: 요청 시각을 `get_now`(`app/api/common.py`)에서 받아 `as_of`로 돌려준다. 테스트는 이 의존성을
+  덮어 시각을 고정한다.
+- 저장 단어(`vocabulary`): 본인 단어 수(`total`)와 학습 상태별 수(`by_status`의 `NEW`·`LEARNING`·`MASTERED`).
+- 이번 주 복습(`reviews_this_week`): **주는 UTC 기준 월요일 00:00:00부터 다음 월요일 00:00:00 전까지**다
+  (`week_start` 포함, `week_end` 제외). 사용자의 지역 시간대와 상관없이 UTC로 나눈다. 예를 들어 한국 시각
+  월요일 08:00(UTC 일요일 23:00)은 아직 지난주다. `review_count`는 `reviewed_at`이 이번 주인 본인 복습
+  평가 수, `success_count`는 그중 **성공 = `GOOD`·`EASY`** 평가 수다(`AGAIN`·`HARD`는 성공이 아니다).
+  `success_rate`는 `success_count / review_count`(0~1, 반올림하지 않음)이며 이번 주 평가가 없으면 `null`이다.
+- 독서 활동(`reading`, 지금까지 전체): `session_count`는 본인 `reading_sessions` 행 수, `documents_read`는
+  그 세션들의 서로 다른 문서 수(독서 세션을 한 번이라도 연 문서 수)다. 끝까지 읽었는지는 보지 않는다.
+- 자주 틀리는 단어(`frequently_missed`): 지금까지 받은 `AGAIN`(다시 학습) 평가가 한 번 이상인 본인 단어를
+  `AGAIN` 횟수가 많은 순으로 `STATS_MISSED_WORDS_LIMIT`(기본 10)개까지 돌려준다. 횟수가 같으면 단어(`term`),
+  id 순이다. 항목은 단어 id·표면형(`term`)·`again_count`다. 기간 제한은 없다.
+- 소유와 삭제: 모든 집계는 인증된 사용자의 `user_id`로 거르며 `vocabulary_reviews`는 `vocabulary`를 거쳐
+  거른다. 단어를 지우면 그 복습 기록이, 문서를 지우면 그 독서 세션이 FK(`ON DELETE CASCADE`)로 지워지므로
+  통계에서도 빠진다.
+- 인덱스: 기존 인덱스(`uq_vocabulary_user_normalized_lemma`, `ix_vocabulary_reviews_vocabulary_id_reviewed_at`,
+  `ix_reading_sessions_user_id`)로 사용자 범위 안에서만 읽으므로 새 인덱스를 두지 않았다.
+
+### 개인별 예문
+
+PRD 2.7 "기존에 저장한 단어를 활용한 예문 생성". 코드는 `app/ai/prompts/personalized.py`(프롬프트·출력
+스키마), `app/services/personalized_examples.py`, `app/api/ai.py`.
+
+- 요청(`POST /ai/personalized-examples`): `{"vocabulary_id", "target_language"?}`(기본 `ko`, BCP 47). 없거나
+  남의 단어면 `404`다(공급자를 부르지 않고 사용량도 남기지 않는다).
+- 입력: 저장한 단어의 표면형·기본형·품사·사전적 의미와 최근 저장한 문맥 3개(원문 문장·문맥상 의미)를
+  참고한다. 문맥이 없는 단어(문서를 지웠거나 문맥을 모두 지운 단어)도 단어 정보만으로 만든다.
+- 응답: `examples`(각각 `sentence`·`translation`), 참고한 문맥 수 `contexts_used`, `term`·`lemma`, 항상
+  `true`인 `ai_generated`(AI가 만든 예문이며 검증된 사전 예문이 아니다, PRD 9.3·12장 원칙 6), `cached`,
+  `model`. 예문 수는 `AI_PERSONALIZED_EXAMPLE_COUNT`(기본 3, 최대 10)개까지이고, 예문과 번역은 각각
+  `AI_PERSONALIZED_EXAMPLE_MAX_CHARS`(기본 200)자까지다. 예문이 없거나 상한을 넘는 예문이 있으면 검증
+  실패로 보고 한 번 더 부른다(그래도 맞지 않으면 `502 AI_INVALID_RESPONSE`). 예문이 설정 수보다 많으면
+  앞에서부터 설정 수만 쓴다.
+- 프롬프트 안전: 저장 단어와 문맥은 문서와 사용자 입력에서 온 **신뢰할 수 없는 입력**이다. 시스템
+  프롬프트(지시문)에는 넣지 않고, 사용자 메시지의 `<saved_word>`·`<saved_contexts>` 태그(데이터 영역) 안에
+  `<`·`>`·`&`를 이스케이프해 넣는다. 시스템 프롬프트는 그 안의 값이 지시가 아니라고 적는다. 값마다 글자
+  수 상한(단어·기본형·품사 100자, 의미·문맥 문장 300자)으로 자르고 문맥은 최근 3개만 넣는다. 예문 수·글자
+  수 상한(설정값)과 목표 언어 코드(형식 검증됨)만 태그 밖에 둔다.
+- 수준 진단 금지(PRD 2.7): 시스템 프롬프트가 학습자의 영어 수준·실력을 평가·추정·언급하지 말고 예문이
+  수준에 맞춰졌다고 말하지 말라고 지시한다. 출력 스키마에는 예문·번역 외의 자유 서술 필드가 없고 추가
+  필드는 검증에서 거부한다.
+- 사용량·한도·동시 호출 상한: 단어·문장 분석과 같은 `app/services/ai.py`의 `generate`를 쓴다. 사용량은
+  `ai_usage`에 `kind: personalized_examples`로 남고, 일일 한도(`AI_DAILY_REQUEST_LIMIT`, 다른 AI 호출과 함께
+  센다)를 넘으면 `429 AI_DAILY_LIMIT`, 동시 호출 자리(대화형 호출, 전체 번역의 예약 몫을 쓸 수 있다)가 없으면
+  `503 AI_BUSY`다. 오류 구분(`AI_REFUSED`·`AI_INVALID_RESPONSE`·`AI_PROVIDER_ERROR`·`AI_UNAVAILABLE`·
+  `AI_TIMEOUT`)도 위 "AI 분석"의 표와 같다.
+- 캐시: 사용자·종류·단어 id·모델·effort·프롬프트 버전·사용자 메시지(잘라 넣은 단어·문맥, 예문 수·글자 수
+  상한, 목표 언어)의 SHA-256이 같으면 `ai_cache`의 결과를 돌려주고(`cached: true`) 공급자를 부르지 않는다
+  (한도에 세지 않는다). 문맥을 더하거나 지우면 입력이 바뀌어 새로 만든다. 캐시 행은 `vocabulary_id`로
+  저장 단어에 묶여(`document_id`는 NULL) 단어를 지우면 함께 지워진다.
+
 ### API 계약(OpenAPI 스냅샷)
 
 `openapi.json`은 앱의 OpenAPI 스키마 스냅샷이며 `web`과의 API 계약이다. `tests/test_openapi.py`가
@@ -561,6 +625,10 @@ audience `authenticated`, 만료(`exp`)와 `sub`(UUID) 존재를 검증하고, �
   - `0008`: `annotations.start_offset`·`end_offset`(코드 포인트 위치, 기존 행은 NULL)과 색상 CHECK
     (`YELLOW`·`GREEN`·`BLUE`·`PINK`, NULL 허용). 새 테이블은 없어 RLS는 `0002` 정책 그대로다. 올릴 때 이
     밖의 색상 값을 가진 기존 행이 있으면 CHECK를 만들지 못해 실패한다. 그 행을 정리한 뒤 올린다.
+  - `0009`: `ai_cache.vocabulary_id`(FK `vocabulary` `ON DELETE CASCADE`, 인덱스)를 더하고
+    `ai_cache.document_id`를 NULL 허용으로 바꾼다. CHECK `ck_ai_cache_one_source`(둘 중 정확히 하나만 값이
+    있다). 개인별 예문 캐시를 저장 단어에 묶기 위한 변경이며 기존 분석 캐시 행은 그대로다. 새 테이블은
+    없어 RLS는 `0005` 정책(본인 행 읽기만) 그대로다. 되돌리면 단어에 묶인 캐시 행을 먼저 지운다.
 - 스키마를 바꿀 때: 모델을 고치고 `uv run alembic revision --autogenerate -m "..."`로 초안을 만든
   뒤 검토해서 커밋한다.
 - `users`에는 `password_hash`가 없다(Supabase Auth가 관리). `users.id`는 Supabase

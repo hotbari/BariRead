@@ -15,7 +15,8 @@
    no_response로 표시한다. 공급자가 처리·청구했을 수 있으므로 하루 허용분
    (no_response_allowance)을 넘는 만큼은 한도에 센다.
 
-번역(app/services/translation.py, app/services/full_translation.py)도 4~6을 generate로 함께 쓴다.
+번역(app/services/translation.py, app/services/full_translation.py)과 개인별 예문
+(app/services/personalized_examples.py)도 4~6을 generate로 함께 쓴다.
 
 모든 조회는 인증된 사용자의 user_id로 직접 거른다(RLS에 기대지 않는다, backend/README.md).
 """
@@ -23,6 +24,7 @@
 import hashlib
 import json
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
@@ -196,13 +198,24 @@ def _reserve_request(
     return usage_id
 
 
-def _call_provider(provider: AIProvider, request: AIRequest) -> tuple[BaseModel, TokenUsage]:
-    """검증 실패면 VALIDATION_RETRIES번 더 부른다. 실패의 usage는 모든 시도의 합으로 바꾼다."""
+# 스키마 검증을 통과한 결과의 추가 검사. 문제가 있으면 그 설명(로그용), 없으면 None을 돌려준다.
+OutputCheck = Callable[[BaseModel], str | None]
+
+
+def _call_provider(
+    provider: AIProvider, request: AIRequest, check: OutputCheck | None = None
+) -> tuple[BaseModel, TokenUsage]:
+    """검증 실패면 VALIDATION_RETRIES번 더 부른다. 실패의 usage는 모든 시도의 합으로 바꾼다.
+
+    check가 문제를 돌려준 결과도 검증 실패(AIInvalidResponseError)로 본다.
+    """
     spent = TokenUsage()
     attempt = 0
     while True:
         try:
             result = provider.generate(request)
+            if check is not None and (problem := check(result.output)) is not None:
+                raise AIInvalidResponseError(problem, usage=result.usage)
         except AIInvalidResponseError as exc:
             spent += exc.usage or TokenUsage()
             if attempt < VALIDATION_RETRIES:
@@ -248,19 +261,21 @@ def generate(
     no_response_allowance: int,
     wait_seconds: float = 0,
     background: bool = False,
+    check: OutputCheck | None = None,
 ) -> BaseModel:
     """동시 호출 자리와 일일 한도 안에서 공급자를 부르고 사용량을 기록(커밋)한다.
 
     자리가 wait_seconds 안에 나지 않으면 AIBusyError, 한도를 넘으면 AIDailyLimitError, 공급자
     실패는 AIError다. 캐시 확인과 결과 저장은 부르는 쪽이 한다. background는 전체 번역처럼 사용자가
-    응답을 기다리지 않는 호출이며 대화형 호출 몫을 비워 두고 자리를 잡는다(app/ai/gate.py).
+    응답을 기다리지 않는 호출이며 대화형 호출 몫을 비워 두고 자리를 잡는다(app/ai/gate.py). check는
+    스키마로 표현하지 못한 검사(설정값 상한 등)이며 실패하면 검증 실패와 같게 다시 부른다.
     """
     with gate.slot(user_id, wait_seconds=wait_seconds, background=background):
         usage_id = _reserve_request(
             session, user_id, request.kind, provider.model, daily_limit, no_response_allowance
         )
         try:
-            output, spent = _call_provider(provider, request)
+            output, spent = _call_provider(provider, request, check)
         except Exception as exc:
             _record_failure(session, usage_id, exc.usage if isinstance(exc, AIError) else None)
             raise

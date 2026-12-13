@@ -2,7 +2,15 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from app.api import ai, annotations, documents, reading_sessions, translations, vocabulary
+from app.api import (
+    ai,
+    annotations,
+    documents,
+    reading_sessions,
+    stats,
+    translations,
+    vocabulary,
+)
 from app.auth import CurrentUser, get_current_user
 
 api_router = APIRouter()
@@ -13,6 +21,7 @@ api_router.include_router(translations.router)
 api_router.include_router(vocabulary.router)
 api_router.include_router(vocabulary.reviews_router)
 api_router.include_router(annotations.router)
+api_router.include_router(stats.router)
 
 
 @api_router.get("/me")

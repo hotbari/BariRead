@@ -234,6 +234,26 @@ def test_ai_tables_are_read_only_for_clients(seeded: Seed, table: str) -> None:
         assert conn.execute(select, (own,)).fetchone() == (value,)
 
 
+@pytest.mark.parametrize(("viewer", "visible"), [(USER_A, True), (USER_B, False)])
+def test_vocabulary_cache_rows_follow_owner_policy(
+    seeded: Seed, viewer: uuid.UUID, visible: bool
+) -> None:
+    # 0009: 단어에 묶인 캐시 행(document_id NULL, 개인별 예문)도 같은 user_id 정책을 따른다.
+    with psycopg.connect(seeded.dsn) as conn:
+        row = conn.execute(
+            "INSERT INTO ai_cache (user_id, vocabulary_id, kind, cache_key, model, "
+            "prompt_version, result) VALUES (%s, %s, 'personalized_examples', 'word', 'm', 'v1', "
+            "'{}') RETURNING id",
+            (USER_A, seeded.rows["a"]["vocabulary"]),
+        ).fetchone()[0]
+        conn.execute("SET LOCAL ROLE authenticated")
+        claims = json.dumps({"role": "authenticated", "sub": str(viewer)})
+        conn.execute("SELECT set_config('request.jwt.claims', %s, true)", (claims,))
+        found = conn.execute("SELECT id FROM ai_cache WHERE id = %s", (row,)).fetchall()
+        assert (found == [(row,)]) is visible
+        conn.rollback()
+
+
 @pytest.mark.parametrize(
     "sql",
     [
@@ -406,4 +426,4 @@ def test_clients_cannot_touch_alembic_version(seeded: Seed, role: str, sql: str)
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute(sql)
     with psycopg.connect(seeded.dsn) as conn:
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0008",)
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0009",)

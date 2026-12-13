@@ -18,6 +18,7 @@ from pydantic import (
 
 from app.ai.context import AnalysisContext
 from app.ai.prompts import SentenceAnalysis, TermNote, WordAnalysis
+from app.ai.prompts.personalized import PersonalizedExample
 from app.ai.prompts.word import ExampleSentence, RelatedWord
 from app.extraction import FailureCode
 
@@ -656,3 +657,82 @@ class AnnotationRead(BaseModel):
 class AnnotationPage(BaseModel):
     items: list[AnnotationRead]
     total: int = Field(description="필터에 맞는 본인 주석 수")
+
+
+# --- 학습 통계(PRD 2.7, Week 5 학습 통계) -------------------------------------------------------
+
+
+class VocabularyStatusCounts(BaseModel):
+    NEW: int = Field(description="신규")
+    LEARNING: int = Field(description="학습 중")
+    MASTERED: int = Field(description="숙달")
+
+
+class VocabularyStats(BaseModel):
+    total: int = Field(description="본인 저장 단어 수")
+    by_status: VocabularyStatusCounts = Field(description="학습 상태별 저장 단어 수")
+
+
+class WeeklyReviewStats(BaseModel):
+    """이번 주 복습. 주는 UTC 월요일 00:00부터 다음 월요일 00:00 전까지다."""
+
+    week_start: datetime = Field(description="이번 주 시작(UTC 월요일 00:00, 포함)")
+    week_end: datetime = Field(description="다음 주 시작(UTC 월요일 00:00, 포함하지 않음)")
+    review_count: int = Field(description="이번 주에 기록한 복습 평가 수")
+    success_count: int = Field(description="그중 성공(GOOD·EASY) 수")
+    success_rate: float | None = Field(
+        description="success_count / review_count(0~1). 이번 주 평가가 없으면 null"
+    )
+
+
+class ReadingStats(BaseModel):
+    """독서 활동(지금까지 전체). 문서를 지우면 그 문서의 독서 세션도 빠진다."""
+
+    documents_read: int = Field(description="독서 세션을 연 서로 다른 본인 문서 수")
+    session_count: int = Field(description="본인 독서 세션 수")
+
+
+class MissedWordRead(BaseModel):
+    vocabulary_id: uuid.UUID
+    term: str = Field(description="저장한 단어(표면형)")
+    again_count: int = Field(description="지금까지 받은 AGAIN(다시 학습) 평가 수")
+
+
+class StatsSummary(BaseModel):
+    """본인 학습 통계. 사용자의 영어 수준을 진단하지 않으며 기록된 활동만 센다(PRD 2.7)."""
+
+    as_of: datetime = Field(description="집계 기준 시각(UTC)")
+    vocabulary: VocabularyStats
+    reviews_this_week: WeeklyReviewStats
+    reading: ReadingStats
+    frequently_missed: list[MissedWordRead] = Field(
+        description="AGAIN 평가가 한 번 이상인 단어를 AGAIN 횟수가 많은 순(같으면 단어, id 순)으로 "
+        "최대 STATS_MISSED_WORDS_LIMIT개"
+    )
+
+
+# --- 개인별 예문(PRD 2.7 저장 단어를 활용한 예문 생성) ------------------------------------------
+
+
+class PersonalizedExamplesRequest(BaseModel):
+    vocabulary_id: uuid.UUID = Field(description="본인이 저장한 단어")
+    target_language: TargetLanguage = Field(default="ko", description="번역 언어(BCP 47)")
+
+
+class PersonalizedExamplesRead(BaseModel):
+    """저장한 단어와 그 문맥을 참고해 AI가 만든 새 예문. 사용자의 영어 수준을 진단하지 않는다."""
+
+    vocabulary_id: uuid.UUID
+    term: str = Field(description="저장한 단어(표면형)")
+    lemma: str = Field(description="기본형")
+    examples: list[PersonalizedExample] = Field(
+        description="새 예문(최대 AI_PERSONALIZED_EXAMPLE_COUNT개, 예문·번역 각각 최대 "
+        "AI_PERSONALIZED_EXAMPLE_MAX_CHARS자)"
+    )
+    contexts_used: int = Field(description="참고한 저장 문맥 수(최근 것부터 최대 3개, 없으면 0)")
+    ai_generated: bool = Field(
+        default=True,
+        description="항상 true. AI가 만든 예문이며 검증된 사전 예문이 아니다(PRD 9.3, 12장 원칙 6)",
+    )
+    cached: bool = Field(description="같은 입력의 저장된 결과를 돌려줬으면 true(AI를 부르지 않음)")
+    model: str = Field(description="결과를 만든 모델")

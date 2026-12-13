@@ -14,10 +14,13 @@ from app.schemas import (
     AIErrorDetail,
     AIUsageRead,
     AnalysisRequest,
+    PersonalizedExamplesRead,
+    PersonalizedExamplesRequest,
     SentenceAnalysisRead,
     WordAnalysisRead,
 )
 from app.services import ai as service
+from app.services import personalized_examples
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
@@ -51,6 +54,18 @@ ANALYSIS_RESPONSES: dict[int | str, dict[str, Any]] = {
         "AI 호출 상한 초과(AI_BUSY, Retry-After 포함). 둘 다 재시도 가능",
     },
     504: {"model": AIErrorDetail, "description": "AI 응답 시간 초과(AI_TIMEOUT)"},
+}
+# 개인별 예문: 선택 위치가 없으므로 409·413이 없고, 404는 없거나 남의 단어다.
+EXAMPLES_RESPONSES: dict[int | str, dict[str, Any]] = {
+    status_code: response
+    for status_code, response in ANALYSIS_RESPONSES.items()
+    if status_code not in (409, 413)
+} | {
+    422: {
+        **ANALYSIS_RESPONSES[422],
+        "description": "요청 값 검증 실패(detail 배열) 또는 AI가 예문 생성을 거부함(code "
+        "AI_REFUSED)",
+    }
 }
 
 
@@ -139,6 +154,44 @@ def analyze_sentence(
         settings,
     )
     return SentenceAnalysisRead(**analysis.output.model_dump(), **_info(body, analysis))
+
+
+@router.post("/personalized-examples", responses=EXAMPLES_RESPONSES)
+def create_personalized_examples(
+    body: PersonalizedExamplesRequest,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    session: Annotated[Session, Depends(get_session)],
+    provider: Annotated[AIProvider, Depends(get_ai_provider)],
+    gate: Annotated[AIGate, Depends(get_ai_gate)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> PersonalizedExamplesRead:
+    """본인이 저장한 단어와 그 문맥(최근 3개)을 참고해 새 예문을 만든다(PRD 2.7).
+
+    사용량·일일 한도·캐시·동시 호출 상한은 단어·문장 분석과 같다. 같은 입력(단어·문맥·설정·목표
+    언어)의 결과는 캐시에서 돌려주고 AI를 부르지 않는다. 사용자의 영어 수준을 진단하지 않는다.
+    """
+    result = personalized_examples.generate_examples(
+        session,
+        provider,
+        gate,
+        user_id=user.id,
+        vocabulary_id=body.vocabulary_id,
+        target_language=body.target_language,
+        count=settings.ai_personalized_example_count,
+        max_chars=settings.ai_personalized_example_max_chars,
+        effort=settings.ai_effort,
+        daily_limit=settings.ai_daily_request_limit,
+        no_response_allowance=settings.ai_daily_no_response_allowance,
+    )
+    return PersonalizedExamplesRead(
+        vocabulary_id=body.vocabulary_id,
+        term=result.word.term,
+        lemma=result.word.lemma or result.word.term,
+        examples=result.output.examples,
+        contexts_used=result.contexts_used,
+        cached=result.cached,
+        model=result.model,
+    )
 
 
 @router.get("/usage")
