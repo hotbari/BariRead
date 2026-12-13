@@ -11,7 +11,8 @@
    저장하면 새 행 없이 ALREADY_SAVED다.
 
 모든 조회·수정은 인증된 사용자의 user_id로 직접 거른다(RLS에 기대지 않는다, backend/README.md).
-단어를 지우면 문맥·복습 기록은 FK(ON DELETE CASCADE)로 함께 지워진다.
+단어를 지우면 문맥·복습 기록은 FK(ON DELETE CASCADE)로 함께 지워진다. 문맥 하나를 지우면 그 문맥만
+지워지며, 마지막 문맥이어도 단어는 남는다(문서를 지워 문맥이 없어진 단어와 같다).
 """
 
 import unicodedata
@@ -21,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -211,4 +212,38 @@ def delete_word(session: Session, user_id: uuid.UUID, vocabulary_id: uuid.UUID) 
     )
     if deleted is None:
         raise NotFoundError("단어를 찾을 수 없다")
+    session.commit()
+
+
+def update_note(
+    session: Session, user_id: uuid.UUID, vocabulary_id: uuid.UUID, note: str | None
+) -> Entry:
+    updated = session.scalar(
+        update(Vocabulary)
+        .where(Vocabulary.id == vocabulary_id, Vocabulary.user_id == user_id)
+        .values(note=note)
+        .returning(Vocabulary.id)
+    )
+    if updated is None:
+        raise NotFoundError("단어를 찾을 수 없다")
+    session.commit()
+    return get_word(session, user_id, vocabulary_id)
+
+
+def delete_context(
+    session: Session, user_id: uuid.UUID, vocabulary_id: uuid.UUID, context_id: uuid.UUID
+) -> None:
+    deleted = session.scalar(
+        delete(VocabularyContext)
+        .where(
+            VocabularyContext.id == context_id,
+            VocabularyContext.vocabulary_id == vocabulary_id,
+            VocabularyContext.vocabulary_id.in_(
+                select(Vocabulary.id).where(Vocabulary.user_id == user_id)
+            ),
+        )
+        .returning(VocabularyContext.id)
+    )
+    if deleted is None:
+        raise NotFoundError("문맥을 찾을 수 없다")
     session.commit()

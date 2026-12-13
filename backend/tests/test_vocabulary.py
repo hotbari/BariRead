@@ -381,6 +381,8 @@ def test_requires_authentication(api: Api) -> None:
         ("get", VOCABULARY),
         ("get", f"{VOCABULARY}/{uuid.uuid4()}"),
         ("delete", f"{VOCABULARY}/{uuid.uuid4()}"),
+        ("patch", f"{VOCABULARY}/{uuid.uuid4()}"),
+        ("delete", f"{VOCABULARY}/{uuid.uuid4()}/contexts/{uuid.uuid4()}"),
         ("get", TODAY),
         ("post", REVIEWS),
     ]:
@@ -680,3 +682,97 @@ def test_deleting_document_keeps_word_and_drops_its_contexts(api: Api, alice: uu
     assert [c["document_id"] for c in detail["contexts"]] == [
         first["vocabulary"]["contexts"][0]["document_id"]
     ]
+
+
+# --- 단어 메모 수정과 문맥 단건 삭제 ------------------------------------------------------------
+
+
+def save_in_two_documents(api: Api, user: uuid.UUID) -> tuple[dict[str, Any], str]:
+    """두 문서에서 같은 단어를 저장한다. (단어 상세, 두 번째 문맥 id)"""
+    save_swollen(api, user)
+    other_text = "Rivers swell in spring."
+    document_id, [segment_id] = make_document(api, user, [other_text])
+    second = save(api, user, word_body(document_id, segment_id, other_text, "swell"), 200).json()
+    return second["vocabulary"], second["context_id"]
+
+
+def test_patch_changes_only_the_note(api: Api, alice: uuid.UUID, clock: Clock) -> None:
+    saved = save_swollen(api, alice, note="처음 메모")["vocabulary"]
+    url = f"{VOCABULARY}/{saved['id']}"
+    headers = user_headers(alice)
+
+    response = api.client.patch(url, headers=headers, json={"note": "고친 메모"})
+    assert response.status_code == 200
+    updated = response.json()
+    assert updated == {**saved, "note": "고친 메모"}
+    assert api.client.get(url, headers=headers).json()["note"] == "고친 메모"
+
+    cleared = api.client.patch(url, headers=headers, json={"note": None}).json()
+    assert cleared == {**saved, "note": None}
+    # note는 필수 필드이며 다른 필드는 바꾸지 못한다.
+    for invalid in ({}, {"note": "a\x00b"}, {"note": 3}):
+        assert api.client.patch(url, headers=headers, json=invalid).status_code == 422
+    ignored = api.client.patch(url, headers=headers, json={"note": "m", "lemma": "x"}).json()
+    assert ignored["lemma"] == "swell"
+
+
+def test_patch_note_longer_than_limit_is_413(
+    make_api: Callable[..., Api], alice: uuid.UUID
+) -> None:
+    api = make_api(vocabulary_max_chars=40)
+    document_id, segments = make_document(api, alice)
+    body = {**selection(document_id, segments[1], PARAGRAPHS[1], "swollen"), "lemma": "swell"}
+    word_id = save(api, alice, body, 201).json()["vocabulary"]["id"]
+    url = f"{VOCABULARY}/{word_id}"
+    headers = user_headers(alice)
+    assert api.client.patch(url, headers=headers, json={"note": "x" * 41}).status_code == 413
+    assert api.client.get(url, headers=headers).json()["note"] is None
+    assert api.client.patch(url, headers=headers, json={"note": "x" * 40}).status_code == 200
+
+
+def test_delete_context_removes_only_that_context(api: Api, alice: uuid.UUID) -> None:
+    word, second_context = save_in_two_documents(api, alice)
+    first_context = word["contexts"][0]["id"]
+    url = f"{VOCABULARY}/{word['id']}"
+    headers = user_headers(alice)
+
+    response = api.client.delete(f"{url}/contexts/{second_context}", headers=headers)
+    assert response.status_code == 204
+    detail = api.client.get(url, headers=headers).json()
+    assert [c["id"] for c in detail["contexts"]] == [first_context]
+    assert detail["context_count"] == 1
+    again = api.client.delete(f"{url}/contexts/{second_context}", headers=headers)
+    assert again.status_code == 404
+
+    # 마지막 문맥도 지우며 단어와 복습 일정은 남는다.
+    last = api.client.delete(f"{url}/contexts/{first_context}", headers=headers)
+    assert last.status_code == 204
+    remaining = api.client.get(url, headers=headers).json()
+    assert (remaining["contexts"], remaining["context_count"]) == ([], 0)
+    assert remaining["next_review_at"] == word["next_review_at"]
+    assert [
+        w["context_count"] for w in api.client.get(VOCABULARY, headers=headers).json()["items"]
+    ] == [0]
+
+
+def test_other_users_word_and_context_are_404(api: Api, alice: uuid.UUID, bob: uuid.UUID) -> None:
+    word, context_id = save_in_two_documents(api, alice)
+    url = f"{VOCABULARY}/{word['id']}"
+    bob_headers = user_headers(bob)
+
+    assert api.client.patch(url, headers=bob_headers, json={"note": "x"}).status_code == 404
+    deleted = api.client.delete(f"{url}/contexts/{context_id}", headers=bob_headers)
+    assert deleted.status_code == 404
+    # 다른 단어의 문맥을 이 단어 경로로 지울 수 없다.
+    other_word = save_swollen(api, alice, lemma="swollen")["vocabulary"]
+    mismatched = f"{VOCABULARY}/{other_word['id']}/contexts/{context_id}"
+    assert api.client.delete(mismatched, headers=user_headers(alice)).status_code == 404
+    missing = f"{VOCABULARY}/{uuid.uuid4()}"
+    assert (
+        api.client.patch(missing, headers=user_headers(alice), json={"note": "x"}).status_code
+        == 404
+    )
+
+    unchanged = api.client.get(url, headers=user_headers(alice)).json()
+    assert unchanged["note"] is None
+    assert len(unchanged["contexts"]) == 2

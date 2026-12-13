@@ -58,6 +58,8 @@ Postgres에서 `upgrade head`를 실행하면 마이그레이션 `0002`가 이 �
 | `FULL_TRANSLATION_CONCURRENCY` | 아니오 | 전체 번역에서 문서 하나의 문단을 동시에 번역하는 수. 기본값 `2`. |
 | `FULL_TRANSLATION_MAX_JOBS` | 아니오 | 한 프로세스에서 동시에 도는 전체 번역 작업 수. 나머지는 차례를 기다린다. 기본값 `2`. |
 | `VOCABULARY_MAX_CHARS` | 아니오 | 단어 저장의 `contextual_meaning`·`dictionary_definition`·`etymology`·`note` 각각과 `related_words`·`example_sentences`(JSON으로 쓴 길이)의 최대 글자 수. 넘으면 `413`. 기본값 `4000`. 단어(`selected_text`)와 기본형(`lemma`)은 `AI_WORD_MAX_CHARS`를 따른다. |
+| `ANNOTATION_TEXT_MAX_CHARS` | 아니오 | 하이라이트·메모의 선택 원문(`selected_text`) 최대 글자 수(코드 포인트). 넘으면 `413`. 기본값 `2000`. |
+| `ANNOTATION_NOTE_MAX_CHARS` | 아니오 | 하이라이트·메모의 메모(`note`) 최대 글자 수(코드 포인트). 넘으면 `413`. 기본값 `4000`. |
 | `REVIEW_DAILY_LIMIT` | 아니오 | 오늘의 복습이 한 번에 돌려주는 단어 수. 사용자의 `user_preferences.daily_review_limit`이 있으면 그 값을 쓴다. 기본값 `20`. |
 | `FULL_TRANSLATION_STALE_SECONDS` | 아니오 | 진행 기록이 이 시간(초) 넘게 없는 전체 번역 작업은 멈춘 것으로 보고 재요청을 받는다. 문단 하나의 최악 처리 시간(호출 자리 대기 60초 + `AI_TIMEOUT_SECONDS`의 네 배)보다 길게 둔다. 기본값 `300`. |
 
@@ -90,9 +92,16 @@ API 경로는 `/api/v1` 아래에 둔다.
 | POST | `/api/v1/vocabulary` | Bearer | 새 단어면 `201`, 이미 있는 단어에 문맥만 더했거나 같은 위치를 이미 저장했으면 `200`. 선택 위치와 단어 분석 결과(아래 "어휘와 복습") |
 | GET | `/api/v1/vocabulary` | Bearer | `200 {"items": [...], "total": n}` 본인 단어(최근 저장순). `status`(`NEW`·`LEARNING`·`MASTERED`)·`q`(단어·기본형 부분 일치) 필터, `limit`(1~100, 기본 50)·`offset` |
 | GET | `/api/v1/vocabulary/{id}` | Bearer | `200` 단어와 저장한 모든 문맥 |
+| PATCH | `/api/v1/vocabulary/{id}` | Bearer | `200` 단어와 문맥. JSON `{"note"}`(필수, `null`이면 지움), 사용자 메모만 바뀐다. `VOCABULARY_MAX_CHARS`를 넘으면 `413` |
 | DELETE | `/api/v1/vocabulary/{id}` | Bearer | `204`. 문맥·복습 기록도 함께 지운다 |
+| DELETE | `/api/v1/vocabulary/{id}/contexts/{context_id}` | Bearer | `204`. 문맥 하나만 지운다. 마지막 문맥이어도 지우며 단어는 남는다 |
 | GET | `/api/v1/reviews/today` | Bearer | `200 {"items": [...], "total_due": n, "limit": n}` 복습 시각이 지난 본인 단어(오래된 순) |
 | POST | `/api/v1/reviews` | Bearer | `201` 평가 기록과 바뀐 단어. JSON `{"vocabulary_id", "rating"}`(`AGAIN`·`HARD`·`GOOD`·`EASY`). 복습 시각 전이면 `409` |
+| POST | `/api/v1/annotations` | Bearer | `201` 주석. JSON `{"document_id", "segment_id", "selected_text", "start_offset", "end_offset", "color"?, "note"?}`(아래 "하이라이트·메모") |
+| GET | `/api/v1/annotations` | Bearer | `200 {"items": [...], "total": n}`. `document_id`가 있으면 그 문서의 주석(읽는 순서), 없으면 본인 전체(최근 저장순). `limit`(1~500, 기본 100)·`offset` |
+| GET | `/api/v1/annotations/{id}` | Bearer | `200` 주석 |
+| PATCH | `/api/v1/annotations/{id}` | Bearer | `200` 주석. JSON `{"color"?, "note"?}`, 보낸 필드만 바뀐다 |
+| DELETE | `/api/v1/annotations/{id}` | Bearer | `204` |
 
 요청·응답의 정확한 형태는 `openapi.json`(아래 "API 계약")이 기준이다. 없는 리소스와 다른 사용자의
 리소스는 구분하지 않고 모두 `404`다. 오류 본문은 `{"detail": "..."}`이며, 요청 값 검증 실패(`422`)는
@@ -435,6 +444,14 @@ PRD 2.5 어휘 저장, 2.6 어휘 복습. 코드는 `app/services/vocabulary.py`
 - 삭제: 단어를 지우면 문맥·복습 기록이 FK(`ON DELETE CASCADE`)로 함께 지워진다. 문서를 지우면 그
   문서의 문맥만 지워지고 단어는 남는다. 재처리로 세그먼트가 바뀌면 문맥의 `segment_id`가 null이 된다
   (원문 문장은 남는다).
+- 메모 수정(`PATCH /vocabulary/{id}`): `{"note": "..."}`로 사용자 메모만 바꾸고 `null`이면 지운다. `note`는
+  필수이며 분석 결과·학습 상태·복습 일정·문맥은 바뀌지 않는다(다른 필드를 보내도 무시). 메모가
+  `VOCABULARY_MAX_CHARS`를 넘으면 `413`이다.
+- 문맥 하나 삭제(`DELETE /vocabulary/{id}/contexts/{context_id}`): 그 단어의 그 문맥만 지운다. **마지막
+  문맥이어도 거부하지 않고 지우며 단어와 복습 일정은 남는다**(`context_count`가 0). 문서를 지워 문맥이
+  모두 사라진 단어와 같은 상태이며, 거부하려면 동시 삭제를 막는 잠금이 따로 필요해 가장 단순한 쪽을
+  택했다. 단어까지 없애려면 `DELETE /vocabulary/{id}`를 쓴다. 남의 단어이거나 문맥이 그 단어의 것이
+  아니면 `404`다.
 - 복습 일정: 단계별 간격은 1·3·7·14·30일이다. 저장한 단어는 신규(`NEW`)·1단계이며 첫 복습은 저장 시각의
   하루 뒤다. 복습 시각(`next_review_at`)이 지난 단어가 오늘의 복습에 나온다(날짜가 아니라 시각으로
   비교한다). 평가하면 평가 시각 + 새 단계의 간격이 다음 복습 시각이 되고 `vocabulary_reviews`에
@@ -457,6 +474,34 @@ PRD 2.5 어휘 저장, 2.6 어휘 복습. 코드는 `app/services/vocabulary.py`
   넘어간다.
 - 시각: 저장·평가 시각은 FastAPI 의존성 `get_now`(`app/api/common.py`)에서 받는다. 테스트는
   `app.dependency_overrides[get_now]`로 시각을 고정한다.
+
+### 하이라이트·메모
+
+PRD 5.2 `annotations`, Flow E(연구 기록). 코드는 `app/services/annotations.py`, `app/api/annotations.py`.
+AI를 부르지 않는다. 주석 하나는 문서·세그먼트·선택 원문·시작·끝 위치·하이라이트 색상·메모(선택)다.
+
+- 색상: `YELLOW`·`GREEN`·`BLUE`·`PINK`(대문자). 요청 스키마(`422`)와 DB CHECK(`ck_annotations_color`)가 함께
+  막는다. 만들 때 생략하면 `YELLOW`다.
+- 종류(`annotation_type`): 서버가 정한다. 메모가 있으면 `NOTE`, 없으면 `HIGHLIGHT`이며 메모를 바꿀 때마다
+  다시 정한다. 빈 문자열이나 공백뿐인 메모는 메모 없음(`null`)으로 저장한다.
+- 검증(`POST`): 본인 문서의 세그먼트가 아니면(없는 문서·세그먼트, 남의 것, `segment_id`가 그 문서의 것이
+  아님) `404`. 세그먼트 `original_text[start_offset:end_offset]`가 `selected_text`와 정확히 같아야 하며
+  (대소문자·공백까지), 다르거나 범위가 세그먼트를 넘거나 `end_offset <= start_offset`이거나 공백뿐이면
+  `422`다. 위치는 분석·단어 저장과 같은 **유니코드 코드 포인트(Python 문자열 인덱스) 기준**이다.
+  JavaScript 문자열 인덱스(UTF-16 코드 단위)는 BMP 밖 글자(이모지, 수학 기호 등)가 앞에 있으면 글자마다
+  1씩 커지므로 클라이언트가 변환해 보낸다. 분석과 달리 문서가 `READY`인지는 보지 않는다(세그먼트가
+  있으면 된다). 저장하는 동안 세그먼트를 `FOR SHARE`로 잠가 문서 삭제·재처리와 엇갈리지 않는다.
+- 상한: `selected_text`가 `ANNOTATION_TEXT_MAX_CHARS`(기본 2000자), `note`가 `ANNOTATION_NOTE_MAX_CHARS`
+  (기본 4000자)를 넘으면 `413`이다(코드 포인트 수, 다른 검증보다 먼저). `PATCH`의 메모도 같다.
+- 겹침: 같은 위치나 겹치는 위치의 주석도 병합하지 않고 따로 저장한다.
+- 목록(`GET /annotations`): `document_id`를 주면 그 문서의 주석을 세그먼트 순서(`segment_index`)·시작 위치
+  순으로 돌려주고(남의 문서·없는 문서는 `404`), 주지 않으면 본인 전체 주석을 최근 저장순으로 돌려준다.
+- 수정(`PATCH`): `color`·`note` 중 보낸 필드만 바뀐다. `color`는 `null`일 수 없고(`422`), `note: null`은
+  메모를 지운다. 위치와 선택 원문은 바꿀 수 없다(지우고 새로 만든다).
+- 소유와 삭제: `annotations`에는 `user_id`가 없으므로 모든 조회·수정·삭제는 `documents.user_id`를 거쳐
+  인증된 사용자로 거른다. 남의 주석은 `404`다. 문서를 지우면 주석은 FK(`ON DELETE CASCADE`)로 함께
+  지워진다. 재처리로 세그먼트가 바뀌면 주석의 `segment_id`가 null이 되고(선택 원문·위치는 남는다) 문서별
+  목록의 끝에 놓인다.
 
 ### API 계약(OpenAPI 스냅샷)
 
@@ -513,6 +558,9 @@ audience `authenticated`, 만료(`exp`)와 `sub`(UUID) 존재를 검증하고, �
     `vocabulary_contexts.start_offset`·`end_offset`·`created_at`과 `(vocabulary_id, segment_id, start_offset)`
     UNIQUE. 새 테이블은 없어 RLS는 `0002` 정책 그대로다. 되돌릴 때 기본형이 달라 따로 저장된 같은 표면형이
     있으면 `(user_id, term)` UNIQUE를 다시 만들지 못해 실패한다.
+  - `0008`: `annotations.start_offset`·`end_offset`(코드 포인트 위치, 기존 행은 NULL)과 색상 CHECK
+    (`YELLOW`·`GREEN`·`BLUE`·`PINK`, NULL 허용). 새 테이블은 없어 RLS는 `0002` 정책 그대로다. 올릴 때 이
+    밖의 색상 값을 가진 기존 행이 있으면 CHECK를 만들지 못해 실패한다. 그 행을 정리한 뒤 올린다.
 - 스키마를 바꿀 때: 모델을 고치고 `uv run alembic revision --autogenerate -m "..."`로 초안을 만든
   뒤 검토해서 커밋한다.
 - `users`에는 `password_hash`가 없다(Supabase Auth가 관리). `users.id`는 Supabase
