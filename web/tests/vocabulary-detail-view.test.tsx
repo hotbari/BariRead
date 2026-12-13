@@ -258,7 +258,7 @@ describe("VocabularyDetailView", () => {
 
     it("취소하면 삭제하지 않고, 실패하면 오류를 알리고 문맥을 남긴다", async () => {
       getVocabulary.mockResolvedValue(twoContexts());
-      deleteVocabularyContext.mockRejectedValue(new ApiError(404, "x"));
+      deleteVocabularyContext.mockRejectedValue(new ApiError(500, "x"));
       const user = userEvent.setup();
       render(<VocabularyDetailView vocabularyId="v1" />);
       await screen.findByText("저장된 문맥 (2)");
@@ -270,8 +270,22 @@ describe("VocabularyDetailView", () => {
       await user.click(screen.getAllByRole("button", { name: "문맥 삭제" })[0]);
       await user.click(within(screen.getByRole("group", { name: "문맥 삭제 확인" })).getByRole("button", { name: "문맥 삭제" }));
 
-      expect((await screen.findByRole("alert")).textContent).toContain("이미 삭제되었거나");
+      expect((await screen.findByRole("alert")).textContent).toContain("처리하지 못했습니다");
       expect(screen.getByText("저장된 문맥 (2)")).toBeTruthy();
+    });
+
+    it("이미 지워진(404) 문맥을 지우면 오류 없이 화면에서 뺀다", async () => {
+      getVocabulary.mockResolvedValue(twoContexts());
+      deleteVocabularyContext.mockRejectedValue(new ApiError(404, "x"));
+      const user = userEvent.setup();
+      render(<VocabularyDetailView vocabularyId="v1" />);
+      await screen.findByText("저장된 문맥 (2)");
+
+      await user.click(screen.getAllByRole("button", { name: "문맥 삭제" })[1]);
+      await user.click(within(screen.getByRole("group", { name: "문맥 삭제 확인" })).getByRole("button", { name: "문맥 삭제" }));
+
+      expect(await screen.findByText("저장된 문맥 (1)")).toBeTruthy();
+      expect(screen.queryByText("Ephemeral again.")).toBeNull();
     });
 
     it("문맥 삭제 버튼과 메모 버튼의 터치 영역은 44px 이상이다", async () => {

@@ -68,6 +68,8 @@ export function WebReader({ document: doc, progress, segments: loaded, analysis,
   const { selection, dismiss } = useTextSelection((range) => (listRef.current ? resolveWebSelection(range, listRef.current) : null));
   const markActivation = useMarkActivation(notes);
   const { focus } = notes;
+  const focusId = focus.state === "found" ? focus.annotationId : null;
+  const focusSegmentId = focus.state === "found" ? focus.segmentId : null;
   const annotationsBySegment = useMemo(() => groupBySegment(notes.annotations.items), [notes.annotations.items]);
 
   const { save } = progress;
@@ -76,25 +78,30 @@ export function WebReader({ document: doc, progress, segments: loaded, analysis,
   // 메모 목록에서 주석으로 넘어온 경우 주석을 읽어 올 때까지 기다린다(저장된 위치로 먼저 스크롤했다 다시 옮기지 않도록).
   const ready = progress.loaded && segments.length > 0 && focus.state !== "pending";
 
-  // 저장된 위치(또는 메모 목록에서 넘어온 주석)의 세그먼트가 화면에 그려진 직후, 첫 페인트 전에 그 위치로 스크롤한다.
+  // 저장된 위치의 세그먼트가 화면에 그려진 직후, 첫 페인트 전에 그 위치로 스크롤한다(메모 목록에서 넘어오지 않은 경우).
   useLayoutEffect(() => {
-    if (!ready || restoredRef.current) return;
+    if (!ready || restoredRef.current || focusId) return;
     restoredRef.current = true;
-    if (focus.state === "found") {
-      const list = listRef.current;
-      const element =
-        list?.querySelector(`[data-annotation-ids~="${focus.annotationId}"]`) ??
-        list?.querySelector(`[data-segment-id="${focus.segmentId}"]`);
-      element?.scrollIntoView?.({ block: "center" });
-      return;
-    }
     if (!target) return;
     const index = Math.min(target.segment_index, segments.length - 1);
     const element = listRef.current?.children[index];
     if (!element) return;
     window.scrollBy(0, scrollDeltaFor(target, element.getBoundingClientRect()));
-  }, [ready, target, segments.length, focus]);
+  }, [ready, target, segments.length, focusId]);
 
+  // 메모 목록에서 넘어온 주석으로 스크롤한다. 독서 화면이 캐시되어 다시 쓰일 때도(같은 문서에서 다른 주석으로 넘어오거나 같은 주석으로
+  // 다시 넘어올 때) 움직이도록, 가야 할 주석이 바뀌거나 화면이 다시 보여 효과가 새로 실행될 때마다 이동한다.
+  useLayoutEffect(() => {
+    if (!ready || !focusId) return;
+    restoredRef.current = true;
+    const list = listRef.current;
+    const element =
+      list?.querySelector(`[data-annotation-ids~="${focusId}"]`) ?? list?.querySelector(`[data-segment-id="${focusSegmentId}"]`);
+    element?.scrollIntoView?.({ block: "center" });
+    // 라우터가 화면을 전환한 직후 스크롤을 맨 위로 되돌리는 경우가 있어(부모 효과가 자식 효과보다 나중에 돈다) 한 프레임 뒤에 한 번 더 맞춘다.
+    const frame = requestAnimationFrame(() => element?.scrollIntoView?.({ block: "center" }));
+    return () => cancelAnimationFrame(frame);
+  }, [ready, focusId, focusSegmentId]);
   useEffect(() => {
     if (!ready) return;
     const list = listRef.current;
@@ -143,7 +150,7 @@ export function WebReader({ document: doc, progress, segments: loaded, analysis,
           segments={segments}
           translation={translation}
           annotations={annotationsBySegment}
-          focusId={focus.state === "found" ? focus.annotationId : null}
+          focusId={focusId}
         />
       </div>
       {selection && <SelectionActions selection={selection} analysis={analysis} notes={notes} dismiss={dismiss} />}

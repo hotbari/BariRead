@@ -242,4 +242,28 @@ describe("메모 목록에서 넘어온 위치", () => {
 
     expect((screen.getByLabelText("페이지 번호") as HTMLInputElement).value).toBe("2");
   });
+
+  it("이미 열려 있던 독서 화면(캐시)에 다른 페이지의 주석이 들어오면 그 페이지로 옮겨 그 표시로 스크롤한다", async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    api.listAnnotations.mockResolvedValue([annotation({ id: "a2", segment_id: "s2", selected_text: "page two", start_offset: 8, end_offset: 16 })]);
+    const element = (id: string | null) => (
+      <PdfReaderNotesHarness document={doc} progress={progress} segments={SEGMENTS} focusAnnotationId={id} />
+    );
+    const view = render(element(null));
+    await screen.findByText("/ 2");
+    await act(async () => {});
+    await act(async () => {});
+    expect((screen.getByLabelText("페이지 번호") as HTMLInputElement).value).toBe("1");
+
+    view.rerender(element("a2"));
+    await act(async () => {});
+    await act(async () => {});
+
+    expect((screen.getByLabelText("페이지 번호") as HTMLInputElement).value).toBe("2");
+    await waitFor(() => expect(marks()[0].dataset.focused).toBe("true"));
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(scrollIntoView.mock.contexts.every((target) => target === marks()[0])).toBe(true);
+  });
 });

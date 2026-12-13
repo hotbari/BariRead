@@ -9,6 +9,7 @@ import { AiNotice } from "@/components/reader/analysis-results";
 import { ContextSection, WordExplanation, WordNote } from "@/components/vocabulary/word-details";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ApiError } from "@/lib/api/client";
 import { useDocumentTitles } from "@/hooks/use-document-titles";
 import {
   deleteVocabulary,
@@ -72,9 +73,13 @@ export function VocabularyDetailView({ vocabularyId }: { vocabularyId: string })
     setLoad({ phase: "ready", word });
   }
 
-  /** 문맥 하나를 지운다. 마지막 문맥이어도 단어는 남으므로 화면에서 그 문맥만 뺀다. */
+  /** 문맥 하나를 지운다. 마지막 문맥이어도 단어는 남으므로 화면에서 그 문맥만 뺀다. 이미 지워진(404) 문맥도 같게 본다. */
   async function handleDeleteContext(context: VocabularyContext) {
-    await deleteVocabularyContext(vocabularyId, context.id);
+    try {
+      await deleteVocabularyContext(vocabularyId, context.id);
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 404)) throw error;
+    }
     setLoad((prev) =>
       prev.phase === "ready"
         ? {

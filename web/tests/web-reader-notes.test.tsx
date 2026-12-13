@@ -412,3 +412,62 @@ describe("메모 목록에서 넘어온 위치", () => {
     delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
   });
 });
+
+describe("독서 화면이 재사용될 때(캐시) 메모 목록에서 넘어온 위치", () => {
+  const stored = () => [
+    annotation({ id: "a1", selected_text: "river", start_offset: 6, end_offset: 11 }),
+    annotation({ id: "a2", selected_text: "bank", start_offset: 12, end_offset: 16 }),
+  ];
+  /** 한 프레임 뒤 다시 맞추는 스크롤까지 지나가게 한다 */
+  const nextFrame = () => act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  const renderReusable = async (focusAnnotationId: string | null) => {
+    documents.listSegments.mockResolvedValue({ items: SEGMENTS, total: SEGMENTS.length });
+    api.listAnnotations.mockResolvedValue(stored());
+    const view = render(<WebReaderNotesHarness document={doc} progress={progress} focusAnnotationId={focusAnnotationId} />);
+    await screen.findByText("Intro.");
+    await act(async () => {});
+    const rerender = (id: string | null) =>
+      view.rerender(<WebReaderNotesHarness document={doc} progress={progress} focusAnnotationId={id} />);
+    return rerender;
+  };
+
+  it("이미 열려 있던 독서 화면에 다른 주석을 가리키는 값이 들어오면 그 주석으로 스크롤한다", async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const rerender = await renderReusable(null);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    await act(async () => rerender("a2"));
+    await nextFrame();
+
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(scrollIntoView.mock.contexts.every((target) => target === marks()[1])).toBe(true);
+    scrollIntoView.mockClear();
+
+    await act(async () => rerender("a1"));
+    await nextFrame();
+
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(scrollIntoView.mock.contexts.every((target) => target === marks()[0])).toBe(true);
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+
+  it("주석을 읽어 오는 동안 새 목록이 들어와도(저장 등) 이미 이동한 주석으로 다시 스크롤하지 않는다", async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    await renderReusable("a1");
+    await nextFrame();
+    const before = scrollIntoView.mock.calls.length;
+    expect(before).toBeGreaterThan(0);
+    api.createAnnotation.mockResolvedValue(annotation({ id: "new", selected_text: "bank", start_offset: 12, end_offset: 16, color: "GREEN" }));
+    selectText(paragraph(), "flows");
+
+    await userEvent.setup().click(await screen.findByRole("button", { name: "노랑 하이라이트" }));
+    await waitFor(() => expect(api.createAnnotation).toHaveBeenCalled());
+    await act(async () => {});
+    await nextFrame();
+
+    expect(scrollIntoView).toHaveBeenCalledTimes(before);
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+});

@@ -54,9 +54,11 @@ export function PdfReader({ document: doc, progress, segments, analysis, transla
   const [pageSize, setPageSize] = useState<{ width: number; height: number; scale: number } | null>(null);
   // 텍스트 레이어를 새로 그릴 때마다 올려, 그 위에 주석을 다시 칠하게 한다. 페이지를 옮긴 직후 옛 레이어에는 칠하지 않도록 그린 페이지를 함께 둔다.
   const [layerRendered, setLayerRendered] = useState<{ page: number; version: number } | null>(null);
-  const focusedRef = useRef(false);
+  const scrolledToRef = useRef<string | null>(null);
   const markActivation = useMarkActivation(notes);
   const { focus } = notes;
+  const focusId = focus.state === "found" ? focus.annotationId : null;
+  const focusPage = focus.state === "found" ? focus.pageNumber : null;
   const pageSegments = useMemo(
     () => segments.segments.filter((segment) => segment.page_number === page),
     [segments.segments, page],
@@ -114,6 +116,13 @@ export function PdfReader({ document: doc, progress, segments, analysis, transla
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 문서와 저장된 위치가 모두 준비된 시점에 한 번 정한다
     setPage(Math.min(Math.max(start, 1), pdf.numPages));
   }, [pdf, progress.loaded, progress.initial, page, focus]);
+
+  // 같은 독서 화면이 캐시되어 다시 쓰일 때 다른 주석(다른 페이지)으로 넘어오면 그 페이지로 옮긴다.
+  useEffect(() => {
+    if (!pdf || !focusPage) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 메모 목록이 가리킨 페이지로 이동한다
+    setPage(Math.min(Math.max(focusPage, 1), pdf.numPages));
+  }, [pdf, focusPage, focusId]);
 
   const showing = pdf !== null && page !== null;
   useEffect(() => {
@@ -177,19 +186,28 @@ export function PdfReader({ document: doc, progress, segments, analysis, transla
     };
   }, [pdf, page, width]);
 
-  // 그려진 텍스트 레이어 위에 이 페이지의 주석을 칠하고, 메모 목록에서 넘어왔으면 그 주석으로 한 번 스크롤한다.
+  // 그려진 텍스트 레이어 위에 이 페이지의 주석을 칠한다.
   useEffect(() => {
     const layer = textRef.current;
     if (!layer || layerRendered?.page !== page) return;
     paintLayerHighlights(layer, highlights);
-    if (focus.state !== "found") return;
-    const marks = layer.querySelectorAll<HTMLElement>(`mark[data-annotation-ids~="${focus.annotationId}"]`);
-    for (const mark of marks) mark.dataset.focused = "true";
-    if (!focusedRef.current && marks.length > 0) {
-      focusedRef.current = true;
-      marks[0].scrollIntoView?.({ block: "center" });
+    if (focusId) {
+      for (const mark of layer.querySelectorAll<HTMLElement>(`mark[data-annotation-ids~="${focusId}"]`)) mark.dataset.focused = "true";
     }
-  }, [layerRendered, page, highlights, focus]);
+  }, [layerRendered, page, highlights, focusId]);
+
+  // 메모 목록에서 넘어온 주석으로 한 번 스크롤한다. 가야 할 주석이 바뀌거나 화면이 다시 보일 때(정리 함수가 돌 때) 다시 이동한다.
+  useEffect(() => () => void (scrolledToRef.current = null), [focusId]);
+  useEffect(() => {
+    const layer = textRef.current;
+    if (!layer || !focusId || layerRendered?.page !== page || scrolledToRef.current === focusId) return;
+    const mark = layer.querySelector<HTMLElement>(`mark[data-annotation-ids~="${focusId}"]`);
+    if (!mark) return;
+    scrolledToRef.current = focusId;
+    mark.scrollIntoView?.({ block: "center" });
+    // 라우터가 화면을 전환한 직후 스크롤을 맨 위로 되돌리는 경우가 있어 한 프레임 뒤에 한 번 더 맞춘다.
+    requestAnimationFrame(() => mark.isConnected && mark.scrollIntoView?.({ block: "center" }));
+  }, [layerRendered, page, focusId, highlights]);
 
   if (state.phase === "error") {
     return (
