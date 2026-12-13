@@ -23,6 +23,7 @@ from app.schemas import (
     VocabularyRead,
     VocabularySaveResult,
     VocabularyStatus,
+    VocabularyUpdate,
 )
 from app.services import reviews
 from app.services import vocabulary as service
@@ -184,6 +185,26 @@ def read_word(
     return _detail(service.get_word(session, user.id, vocabulary_id))
 
 
+@router.patch(
+    "/{vocabulary_id}",
+    responses={
+        **NOT_FOUND,
+        413: {"model": ErrorDetail, "description": "메모가 글자 수 상한보다 김"},
+    },
+)
+def update_word_note(
+    vocabulary_id: uuid.UUID,
+    body: VocabularyUpdate,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    session: Annotated[Session, Depends(get_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> VocabularyDetail:
+    """사용자 메모만 바꾼다(null이면 지운다). 분석 결과·학습 상태·문맥은 그대로다."""
+    if len(body.note or "") > settings.vocabulary_max_chars:
+        raise _too_large("note", settings.vocabulary_max_chars)
+    return _detail(service.update_note(session, user.id, vocabulary_id, body.note))
+
+
 @router.delete("/{vocabulary_id}", status_code=status.HTTP_204_NO_CONTENT, responses=NOT_FOUND)
 def delete_word(
     vocabulary_id: uuid.UUID,
@@ -192,6 +213,21 @@ def delete_word(
 ) -> None:
     """단어를 지운다. 문맥과 복습 기록도 함께 지워진다."""
     service.delete_word(session, user.id, vocabulary_id)
+
+
+@router.delete(
+    "/{vocabulary_id}/contexts/{context_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=NOT_FOUND,
+)
+def delete_word_context(
+    vocabulary_id: uuid.UUID,
+    context_id: uuid.UUID,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    session: Annotated[Session, Depends(get_session)],
+) -> None:
+    """문맥 하나만 지운다. 마지막 문맥이어도 지우며 단어와 복습 일정은 남는다."""
+    service.delete_context(session, user.id, vocabulary_id, context_id)
 
 
 @reviews_router.get("/today")

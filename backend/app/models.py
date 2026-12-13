@@ -36,6 +36,8 @@ DOCUMENT_TYPES = ("PDF", "WEB")
 VOCABULARY_STATUSES = ("NEW", "LEARNING", "MASTERED")
 REVIEW_RATINGS = ("AGAIN", "HARD", "GOOD", "EASY")
 ANNOTATION_TYPES = ("HIGHLIGHT", "NOTE")
+# 하이라이트 색상
+ANNOTATION_COLORS = ("YELLOW", "GREEN", "BLUE", "PINK")
 # 전체 번역에서 세그먼트(문단)의 번역 상태. NULL은 아직 번역하지 않음(대기)
 SEGMENT_TRANSLATION_STATUSES = ("DONE", "FAILED")
 # 전체 번역 작업의 상태
@@ -350,11 +352,15 @@ class Annotation(Base):
     note: Mapped[str | None] = mapped_column(Text)
     color: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = _created_at()
+    # 세그먼트 original_text 안의 선택 위치(코드 포인트 기준, 끝은 포함하지 않음)
+    start_offset: Mapped[int | None] = mapped_column(Integer)
+    end_offset: Mapped[int | None] = mapped_column(Integer)
 
     __table_args__ = (
         CheckConstraint(
             _in("annotation_type", ANNOTATION_TYPES), name="ck_annotations_annotation_type"
         ),
+        CheckConstraint(_in("color", ANNOTATION_COLORS), name="ck_annotations_color"),
     )
 
 

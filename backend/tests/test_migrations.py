@@ -181,6 +181,30 @@ def test_vocabulary_migration_fills_existing_rows_and_reverts(pg_server: URL) ->
         assert not constraint_exists(db_url, "uq_vocabulary_contexts_position")
 
 
+def test_annotation_migration_adds_position_and_color_check_and_reverts(pg_server: URL) -> None:
+    # 0008: 위치 컬럼과 색상 CHECK를 더하고, 되돌리면 0007의 annotations로 돌아간다.
+    def annotation_columns(db_url: URL) -> set[str]:
+        with psycopg.connect(libpq_dsn(db_url)) as conn:
+            rows = conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = 'annotations'"
+            ).fetchall()
+        return {row[0] for row in rows}
+
+    with fresh_database(pg_server) as db_url:
+        upgrade(db_url, "0007")
+        assert not {"start_offset", "end_offset"} & annotation_columns(db_url)
+        upgrade(db_url)
+        assert {"start_offset", "end_offset"} <= annotation_columns(db_url)
+        assert constraint_exists(db_url, "ck_annotations_color")
+
+        downgrade(db_url, "0007")
+        assert not {"start_offset", "end_offset"} & annotation_columns(db_url)
+        assert not constraint_exists(db_url, "ck_annotations_color")
+        upgrade(db_url)
+        assert constraint_exists(db_url, "ck_annotations_color")
+
+
 def test_lookup_indexes_exist(pg_server: URL) -> None:
     expected = {
         "ix_documents_user_id",
@@ -245,6 +269,11 @@ def test_lookup_indexes_exist(pg_server: URL) -> None:
         (
             "INSERT INTO annotations (document_id, annotation_type) VALUES (%(doc)s, 'BOOKMARK')",
             "ck_annotations_annotation_type",
+        ),
+        (
+            "INSERT INTO annotations (document_id, annotation_type, color) "
+            "VALUES (%(doc)s, 'HIGHLIGHT', 'yellow')",
+            "ck_annotations_color",
         ),
         (
             "INSERT INTO ai_usage (user_id, kind, model, input_tokens, cache_hit) "

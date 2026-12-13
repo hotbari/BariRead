@@ -80,6 +80,9 @@ class Settings(BaseSettings):
     # 단어 저장: 문맥상 의미·사전적 의미·어원·메모 각각과 관련 단어·예문 목록(JSON으로 쓴 길이)의
     # 최대 글자 수. 넘으면 413. 단어(selected_text)와 기본형(lemma)은 AI_WORD_MAX_CHARS를 따른다.
     vocabulary_max_chars: int = Field(default=4000, gt=0)
+    # 하이라이트·메모: 선택 원문(selected_text)과 메모(note)의 최대 글자 수. 넘으면 413
+    annotation_text_max_chars: int = Field(default=2000, gt=0)
+    annotation_note_max_chars: int = Field(default=4000, gt=0)
     # 오늘의 복습 한 번에 돌려주는 단어 수. user_preferences.daily_review_limit이 있으면 그 값.
     review_daily_limit: int = Field(default=20, gt=0)
 

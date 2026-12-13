@@ -1669,6 +1669,83 @@
           }
         }
       },
+      "patch": {
+        "tags": [
+          "vocabulary"
+        ],
+        "summary": "Update Word Note",
+        "description": "사용자 메모만 바꾼다(null이면 지운다). 분석 결과·학습 상태·문맥은 그대로다.",
+        "operationId": "update_word_note_api_v1_vocabulary__vocabulary_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "vocabulary_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Vocabulary Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VocabularyUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VocabularyDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "없거나 다른 사용자의 리소스",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "메모가 글자 수 상한보다 김",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "delete": {
         "tags": [
           "vocabulary"
@@ -1690,6 +1767,68 @@
               "type": "string",
               "format": "uuid",
               "title": "Vocabulary Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "없거나 다른 사용자의 리소스",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/vocabulary/{vocabulary_id}/contexts/{context_id}": {
+      "delete": {
+        "tags": [
+          "vocabulary"
+        ],
+        "summary": "Delete Word Context",
+        "description": "문맥 하나만 지운다. 마지막 문맥이어도 지우며 단어와 복습 일정은 남는다.",
+        "operationId": "delete_word_context_api_v1_vocabulary__vocabulary_id__contexts__context_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "vocabulary_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Vocabulary Id"
+            }
+          },
+          {
+            "name": "context_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Context Id"
             }
           }
         ],
@@ -1812,6 +1951,346 @@
             "HTTPBearer": []
           }
         ]
+      }
+    },
+    "/api/v1/annotations": {
+      "post": {
+        "tags": [
+          "annotations"
+        ],
+        "summary": "Create Annotation",
+        "description": "선택 위치에 하이라이트(색상)와 메모를 저장한다. AI를 부르지 않는다.\n\n선택 원문은 서버가 세그먼트 원문과 대조한다(다르면 422). 겹치는 주석도 따로 저장한다.",
+        "operationId": "create_annotation_api_v1_annotations_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnnotationCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationRead"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "없거나 다른 사용자의 리소스",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "선택 원문이나 메모가 글자 수 상한보다 김",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "annotations"
+        ],
+        "summary": "List Annotations",
+        "description": "본인 주석을 limit개씩 돌려준다.\n\ndocument_id가 있으면 그 문서의 주석을 세그먼트 순서·시작 위치 순으로(세그먼트가 사라진 주석은\n뒤), 없으면 본인 전체 주석을 최근 저장순으로.",
+        "operationId": "list_annotations_api_v1_annotations_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "이 문서의 주석만(읽는 순서). 없거나 남의 문서면 404",
+              "title": "Document Id"
+            },
+            "description": "이 문서의 주석만(읽는 순서). 없거나 남의 문서면 404"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationPage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "없거나 다른 사용자의 리소스",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/annotations/{annotation_id}": {
+      "get": {
+        "tags": [
+          "annotations"
+        ],
+        "summary": "Read Annotation",
+        "operationId": "read_annotation_api_v1_annotations__annotation_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "annotation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Annotation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationRead"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "없거나 다른 사용자의 리소스",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "annotations"
+        ],
+        "summary": "Update Annotation",
+        "description": "색상과 메모를 바꾼다. 보낸 필드만 바뀌며 메모에 따라 annotation_type을 다시 정한다.",
+        "operationId": "update_annotation_api_v1_annotations__annotation_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "annotation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Annotation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnnotationUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationRead"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "없거나 다른 사용자의 리소스",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "선택 원문이나 메모가 글자 수 상한보다 김",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "annotations"
+        ],
+        "summary": "Delete Annotation",
+        "operationId": "delete_annotation_api_v1_annotations__annotation_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "annotation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Annotation Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "없거나 다른 사용자의 리소스",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/me": {
@@ -2051,6 +2530,253 @@
         ],
         "title": "AnalysisRequest",
         "description": "선택 영역 분석 요청. 문맥은 서버가 이 세그먼트와 앞뒤 세그먼트에서 만든다."
+      },
+      "AnnotationCreate": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "segment_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Segment Id"
+          },
+          "selected_text": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Selected Text",
+            "description": "세그먼트 original_text[start_offset:end_offset]와 같아야 한다"
+          },
+          "start_offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Start Offset",
+            "description": "세그먼트 original_text 안의 선택 시작 위치. 유니코드 코드 포인트(Python 문자열 인덱스) 기준이며 JavaScript 문자열 인덱스(UTF-16 코드 단위)와는 BMP 밖 글자(이모지 등)가 있으면 다르므로 클라이언트가 변환해 보낸다"
+          },
+          "end_offset": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "End Offset",
+            "description": "선택 끝 위치(포함하지 않음). start_offset과 같은 코드 포인트 기준"
+          },
+          "color": {
+            "type": "string",
+            "enum": [
+              "YELLOW",
+              "GREEN",
+              "BLUE",
+              "PINK"
+            ],
+            "title": "Color",
+            "description": "하이라이트 색상",
+            "default": "YELLOW"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note",
+            "description": "사용자 메모. 비었거나 공백뿐이면 메모 없음(null)으로 저장한다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "document_id",
+          "segment_id",
+          "selected_text",
+          "start_offset",
+          "end_offset"
+        ],
+        "title": "AnnotationCreate",
+        "description": "선택 위치에 하이라이트를 저장하고 메모를 붙인다. AI를 부르지 않는다.\n\nselected_text는 세그먼트 original_text[start_offset:end_offset]와 같아야 한다(코드 포인트 기준).\n같은 위치나 겹치는 위치의 주석도 그대로 따로 저장한다."
+      },
+      "AnnotationPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AnnotationRead"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "필터에 맞는 본인 주석 수"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "AnnotationPage"
+      },
+      "AnnotationRead": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "segment_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment Id",
+            "description": "선택한 세그먼트. 문서를 재처리해 세그먼트가 바뀌면 null"
+          },
+          "annotation_type": {
+            "type": "string",
+            "enum": [
+              "HIGHLIGHT",
+              "NOTE"
+            ],
+            "title": "Annotation Type",
+            "description": "서버가 정한다. NOTE: 메모가 있는 주석, HIGHLIGHT: 메모 없는 하이라이트"
+          },
+          "selected_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Text",
+            "description": "선택 원문. API로 만든 주석은 항상 값이 있다"
+          },
+          "start_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Offset",
+            "description": "세그먼트 original_text 안의 선택 시작 위치. 유니코드 코드 포인트(Python 문자열 인덱스) 기준이며 JavaScript 문자열 인덱스(UTF-16 코드 단위)와는 BMP 밖 글자가 있으면 다르다. API로 만든 주석은 항상 값이 있다"
+          },
+          "end_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Offset",
+            "description": "선택 끝 위치(포함하지 않음). start_offset과 같은 코드 포인트 기준"
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "YELLOW",
+                  "GREEN",
+                  "BLUE",
+                  "PINK"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color",
+            "description": "하이라이트 색상. API로 만든 주석은 항상 값이 있다"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note",
+            "description": "사용자 메모"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "document_id",
+          "segment_id",
+          "annotation_type",
+          "selected_text",
+          "start_offset",
+          "end_offset",
+          "color",
+          "note",
+          "created_at"
+        ],
+        "title": "AnnotationRead",
+        "description": "하이라이트와 메모 하나."
+      },
+      "AnnotationUpdate": {
+        "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "YELLOW",
+                  "GREEN",
+                  "BLUE",
+                  "PINK"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color",
+            "description": "하이라이트 색상. 보내면 null일 수 없다"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note",
+            "description": "사용자 메모. null·빈 문자열·공백뿐이면 메모를 지운다"
+          }
+        },
+        "type": "object",
+        "title": "AnnotationUpdate",
+        "description": "보낸 필드만 바꾼다. 위치와 선택 원문은 바꿀 수 없다(지우고 새로 만든다)."
       },
       "CurrentUser": {
         "properties": {
@@ -4004,6 +4730,28 @@
           "vocabulary"
         ],
         "title": "VocabularySaveResult"
+      },
+      "VocabularyUpdate": {
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note",
+            "description": "새 사용자 메모. null이면 메모를 지운다"
+          }
+        },
+        "type": "object",
+        "required": [
+          "note"
+        ],
+        "title": "VocabularyUpdate",
+        "description": "단어의 사용자 메모만 바꾼다. 분석 결과·학습 상태·문맥은 바꾸지 않는다."
       },
       "WordAnalysisRead": {
         "properties": {

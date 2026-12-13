@@ -580,3 +580,79 @@ class ReviewRead(BaseModel):
 class ReviewResult(BaseModel):
     review: ReviewRead
     vocabulary: VocabularyRead = Field(description="평가를 반영한 단어(학습 상태·다음 복습 시각)")
+
+
+class VocabularyUpdate(BaseModel):
+    """단어의 사용자 메모만 바꾼다. 분석 결과·학습 상태·문맥은 바꾸지 않는다."""
+
+    note: Text | None = Field(description="새 사용자 메모. null이면 메모를 지운다")
+
+
+# --- 하이라이트·메모(PRD 5.2 annotations, Flow E) -------------------------------------------------
+
+AnnotationColor = Literal["YELLOW", "GREEN", "BLUE", "PINK"]
+AnnotationType = Literal["HIGHLIGHT", "NOTE"]
+
+
+class AnnotationCreate(SelectionRequest):
+    """선택 위치에 하이라이트를 저장하고 메모를 붙인다. AI를 부르지 않는다.
+
+    selected_text는 세그먼트 original_text[start_offset:end_offset]와 같아야 한다(코드 포인트 기준).
+    같은 위치나 겹치는 위치의 주석도 그대로 따로 저장한다.
+    """
+
+    color: AnnotationColor = Field(default="YELLOW", description="하이라이트 색상")
+    note: Text | None = Field(
+        default=None, description="사용자 메모. 비었거나 공백뿐이면 메모 없음(null)으로 저장한다"
+    )
+
+
+class AnnotationUpdate(BaseModel):
+    """보낸 필드만 바꾼다. 위치와 선택 원문은 바꿀 수 없다(지우고 새로 만든다)."""
+
+    color: AnnotationColor | None = Field(
+        default=None, description="하이라이트 색상. 보내면 null일 수 없다"
+    )
+    note: Text | None = Field(
+        default=None, description="사용자 메모. null·빈 문자열·공백뿐이면 메모를 지운다"
+    )
+
+    @model_validator(mode="after")
+    def color_not_null(self) -> "AnnotationUpdate":
+        if "color" in self.model_fields_set and self.color is None:
+            raise ValueError("color는 null일 수 없다")
+        return self
+
+
+class AnnotationRead(BaseModel):
+    """하이라이트와 메모 하나."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    document_id: uuid.UUID
+    segment_id: uuid.UUID | None = Field(
+        description="선택한 세그먼트. 문서를 재처리해 세그먼트가 바뀌면 null"
+    )
+    annotation_type: AnnotationType = Field(
+        description="서버가 정한다. NOTE: 메모가 있는 주석, HIGHLIGHT: 메모 없는 하이라이트"
+    )
+    selected_text: str | None = Field(description="선택 원문. API로 만든 주석은 항상 값이 있다")
+    start_offset: int | None = Field(
+        description="세그먼트 original_text 안의 선택 시작 위치. 유니코드 코드 포인트(Python "
+        "문자열 인덱스) 기준이며 JavaScript 문자열 인덱스(UTF-16 코드 단위)와는 BMP 밖 글자가 "
+        "있으면 다르다. API로 만든 주석은 항상 값이 있다"
+    )
+    end_offset: int | None = Field(
+        description="선택 끝 위치(포함하지 않음). start_offset과 같은 코드 포인트 기준"
+    )
+    color: AnnotationColor | None = Field(
+        description="하이라이트 색상. API로 만든 주석은 항상 값이 있다"
+    )
+    note: str | None = Field(description="사용자 메모")
+    created_at: datetime
+
+
+class AnnotationPage(BaseModel):
+    items: list[AnnotationRead]
+    total: int = Field(description="필터에 맞는 본인 주석 수")
