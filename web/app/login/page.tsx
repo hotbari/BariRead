@@ -1,4 +1,5 @@
 import { LoginForm } from "@/components/auth/login-form";
+import { SourceLink } from "@/components/layout/source-link";
 
 export default function LoginPage() {
   return (
@@ -9,6 +10,7 @@ export default function LoginPage() {
           이메일로 로그인하고 원서 읽기를 시작하세요.
         </p>
         <LoginForm />
+        <SourceLink className="mt-8" />
       </div>
     </main>
   );
