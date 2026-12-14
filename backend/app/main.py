@@ -10,6 +10,7 @@ from app.api.router import api_router
 from app.config import Settings, get_settings
 from app.db import create_db_engine
 from app.errors import register_error_handlers
+from app.jwks import JwksCache, jwks_url
 from app.storage import create_storage
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # 요청마다 쓰는 DB 엔진과 저장소 어댑터. 둘 다 만들 때 접속하지 않는다.
     app.state.engine = create_db_engine(settings.database_url)
     app.state.storage = create_storage(settings)
+    # SUPABASE_URL이 있으면 비대칭 서명 토큰을 그 프로젝트의 JWKS로 검증한다.
+    # 만들 때 조회하지 않고 첫 비대칭 토큰에서 조회한다.
+    app.state.jwks = JwksCache(jwks_url(settings.supabase_url)) if settings.supabase_url else None
     # AI 공급자. anthropic인데 ANTHROPIC_API_KEY가 없으면 여기서 실패해 앱이 시작되지 않는다.
     app.state.ai_provider = create_provider(settings)
     # 프로세스 전체·사용자별 동시 AI 호출 상한(넘으면 503 AI_BUSY). 전체 번역은 대화형 호출 몫을

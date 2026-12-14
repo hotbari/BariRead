@@ -93,5 +93,5 @@ def test_settings_default_cors_origin(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("secret", ["", "too-short-secret"])
 def test_settings_rejects_empty_or_short_jwt_secret(secret: str) -> None:
     # .env.example을 그대로 복사한 빈 값은 요청 시 500이 아니라 기동 시점에 실패해야 한다.
-    with pytest.raises(ValidationError, match="supabase_jwt_secret"):
+    with pytest.raises(ValidationError, match="SUPABASE_JWT_SECRET"):
         Settings(_env_file=None, supabase_jwt_secret=secret)

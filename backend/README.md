@@ -12,7 +12,7 @@ onnxruntime 등을 필수 의존성으로 끌어오므로 쓰지 않는 1.x(`pym
 
 ```sh
 uv sync                       # 의존성 설치(.venv)
-cp .env.example .env          # 값 채우기: DATABASE_URL, SUPABASE_JWT_SECRET, CORS_ORIGINS, ANTHROPIC_API_KEY
+cp .env.example .env          # 값 채우기: DATABASE_URL, SUPABASE_JWT_SECRET 또는 SUPABASE_URL, CORS_ORIGINS, ANTHROPIC_API_KEY
 uv run python scripts/bootstrap_local_postgres.py   # Supabase가 아닌 Postgres일 때만(아래 참고)
 uv run alembic upgrade head   # 스키마 적용
 uv run uvicorn app.main:app --reload
@@ -27,12 +27,12 @@ Postgres에서 `upgrade head`를 실행하면 마이그레이션 `0002`가 이 �
 | 환경변수 | 필수 | 설명 |
 |---|---|---|
 | `DATABASE_URL` | 아니오 | Postgres 접속 URL. 기본값 `postgresql+psycopg://postgres:postgres@localhost:5432/bariread`. `postgres://`, `postgresql://`로 시작해도 된다. |
-| `SUPABASE_JWT_SECRET` | 예 | Supabase JWT Secret(HS256), 32자 이상. 서버에만 둔다. 앱·alembic·부트스트랩 스크립트 모두 설정을 읽으므로 비어 있으면 시작되지 않는다. |
+| `SUPABASE_JWT_SECRET` | 이것 또는 `SUPABASE_URL` | Supabase 레거시 JWT Secret(HS256 공유 비밀), 32자 이상. 있으면 HS256 토큰을 검증한다(아래 "인증"). 서버에만 둔다. 이 값과 `SUPABASE_URL`이 둘 다 비어 있으면 앱·alembic·부트스트랩 스크립트 모두 시작되지 않는다(모두 설정을 읽는다). |
 | `CORS_ORIGINS` | 아니오 | 허용 origin, 쉼표 구분. 기본값 `http://localhost:3000`. 응답 헤더 중 `Retry-After`는 브라우저에 노출한다(`503 AI_BUSY`·`429 AI_DAILY_LIMIT`의 "N초 뒤" 안내). |
 | `MAX_UPLOAD_BYTES` | 아니오 | 업로드 PDF 최대 크기(바이트). 기본값 `52428800`(50MB). 넘으면 `413`. 요청 본문은 이 값 + 64KiB까지만 받는다(아래 "문서 등록"). |
 | `STORAGE_BACKEND` | 아니오 | 원본 파일 저장소. `local`(기본) 또는 `supabase`. |
 | `STORAGE_DIR` | 아니오 | `local` 저장소 디렉터리. 기본값 `storage`(상대 경로는 서버를 실행한 디렉터리 기준). |
-| `SUPABASE_URL` | `supabase`일 때 | Supabase 프로젝트 URL(`https://<ref>.supabase.co`). |
+| `SUPABASE_URL` | `supabase`일 때, 또는 `SUPABASE_JWT_SECRET`이 없을 때 | Supabase 프로젝트 URL(`https://<ref>.supabase.co`). `https`와 호스트가 있어야 하며 `http`는 루프백(`localhost`·`127.0.0.1`·`::1`, 로컬 테스트용)만 받는다. 아니면 앱이 시작되지 않는다. 있으면 이 프로젝트의 JWKS(`<SUPABASE_URL>/auth/v1/.well-known/jwks.json`)로 비대칭 서명(ES256·RS256) 토큰을 검증한다(아래 "인증"). `STORAGE_BACKEND=supabase`면 Storage 접속에도 쓴다. |
 | `SUPABASE_SERVICE_ROLE_KEY` | `supabase`일 때 | Supabase service_role 키. Storage RLS를 우회하므로 서버에만 둔다. |
 | `SUPABASE_STORAGE_BUCKET` | 아니오 | 원본 파일 버킷 이름. 기본값 `documents`. 비공개(private) 버킷으로 미리 만들어 둔다. |
 | `FETCH_TIMEOUT_SECONDS` | 아니오 | 웹 문서 하나를 가져오는 전체(robots.txt·리다이렉트·헤더·본문 포함) 시간 상한(초). 연결·읽기 대기도 이 안에 든다. 기본값 `15`. |
@@ -574,10 +574,47 @@ PRD 2.7 "기존에 저장한 단어를 활용한 예문 생성". 코드는 `app/
 함께 커밋한다.
 
 인증은 Supabase Auth가 맡는다. 클라이언트는 Supabase 로그인으로 받은 access token을
-`Authorization: Bearer <token>`으로 보낸다. 서버는 `SUPABASE_JWT_SECRET`으로 HS256 서명,
-audience `authenticated`, 만료(`exp`)와 `sub`(UUID) 존재를 검증하고, 헤더가 없거나 토큰이 잘못되었거나
-만료되었으면 `401`(`WWW-Authenticate: Bearer`)을 돌려준다. 이 구현은 공유 비밀키(HS256) 검증만
-하므로, Supabase 프로젝트가 비대칭 서명 키(JWKS)로 토큰을 발급하도록 바꾸면 검증 방식도 바꿔야 한다.
+`Authorization: Bearer <token>`으로 보낸다. Supabase는 프로젝트에 따라 두 가지로 서명한다. 2025년
+10월 1일 이후 만든 프로젝트는 기본이 비대칭 서명 키(공개 키를 JWKS로 제공)이고, 그 전 프로젝트는
+레거시 공유 비밀(HS256)을 쓴다. 서버는 설정된 방식만 받는다.
+
+| 설정 | 받는 토큰 | 검증 키 |
+|---|---|---|
+| `SUPABASE_JWT_SECRET` | `alg: HS256` | 공유 비밀 |
+| `SUPABASE_URL` | `alg: ES256`, `RS256` | `<SUPABASE_URL>/auth/v1/.well-known/jwks.json`에서 토큰 헤더의 `kid`로 고른 공개 키 |
+| 둘 다 | 위 둘 다. 토큰 헤더의 `alg`로 경로를 고른다 | 경로마다 위와 같다 |
+| 둘 다 없음 | 앱이 시작되지 않는다 | |
+
+- 설정되지 않은 방식의 알고리즘, `none`, 그 밖의 알고리즘(`HS512`, `PS256`, `ES384` 등)은 서명을 보기
+  전에 거부한다. HS256 토큰은 공유 비밀로만, ES256·RS256 토큰은 JWKS 공개 키로만 검증하고, 공개 키는
+  그 키의 알고리즘(JWKS 항목의 `alg`, 없으면 `kty`·`crv`로 정한 것)과 토큰의 `alg`가 같을 때만 쓴다.
+  그래서 공개 키를 HMAC 비밀로 써서 만든 HS256 토큰(알고리즘 혼동 공격)은 통과하지 못한다. JWKS 항목 중
+  `kid`가 없거나 ES256·RS256이 아닌 키(대칭 키 `oct` 등)는 쓰지 않는다.
+- 두 경로 모두 audience `authenticated`, 만료(`exp`)와 `sub`(UUID) 존재를 검증하고 `email` 클레임은
+  있으면 쓴다. 헤더가 없거나 토큰이 잘못되었거나 만료되었으면 `401`(`WWW-Authenticate: Bearer`)이다.
+- JWKS 키 목록은 프로세스 메모리에 캐시한다. 조회에 성공한 뒤 10분(TTL) 동안 다시 조회하지 않는다.
+  TTL이 지났거나 토큰의 `kid`가 목록에 없으면 다시 조회하되, 직전 조회 시도(성공·실패 모두)에서 30초가
+  지나지 않았으면 조회하지 않는다. 임의의 `kid`를 단 위조 토큰이 몰려도 JWKS 조회는 30초에 한 번을 넘지
+  않는다. 캐시에 TTL 안의 키가 있는 `kid`는 락 없이 바로 검증하므로 다른 요청의 재조회를 기다리지 않는다.
+  조회 한 번은 연결·TLS·상태줄·헤더·본문을 합쳐 5초 안에 끝나야 하며, 바이트를 조금씩 흘려 보내는 응답도
+  5초에서 끊는다(DNS 해석 시간은 운영체제 설정을 따르며 이 5초에 들지 않는다). 리다이렉트는 따라가지 않는다.
+  이 값들은 `app/jwks.py`의 상수다.
+- **fail closed**: `kid`에 맞는 TTL 안의 키가 없으면 비대칭 토큰을 통과시키지 않고 `401`(`Invalid token`)로
+  돌려준다. 응답에는 조회 실패 같은 서버 내부 사정을 드러내지 않고, 원인은 `app.jwks` 로거에 경고로 남긴다
+  (토큰의 `kid`는 앞 64자만 남긴다). 실패 사례별 동작:
+  - 모르는 `kid` 때문에 다시 조회하다 실패하면(연결 실패, 5초 초과, 2xx가 아닌 응답, JSON이 아닌 본문)
+    그 토큰은 `401`이지만 캐시는 그대로 둔다. TTL 안의 키로 서명한 정상 토큰은 계속 통과한다.
+  - TTL이 지나 다시 조회하다 실패하면 지난 키를 쓰지 않으므로 비대칭 토큰이 모두 `401`이다. 실패한 조회도
+    30초 간격에 세므로, 장애가 끝난 뒤에도 최대 30초 동안은 `401`이 이어질 수 있다.
+  - 처음 조회(서버 시작 뒤 첫 비대칭 토큰)가 실패해도 같다. 키가 없으므로 다음 조회까지 `401`이다.
+- 키 순환: Supabase에서 새 서명 키로 바꾸면 새 `kid`의 토큰이 처음 올 때 (직전 조회에서 30초가 지났으면)
+  목록을 다시 받아 바로 검증한다. 다시 받은 목록에서 빠진 키는 그때부터 쓰지 않는다. 다시 받기 전에는
+  캐시된 키를 TTL(10분)까지 쓰므로, 폐기한 키로 서명한 토큰도 그동안은 통과할 수 있다.
+- `SUPABASE_URL`은 Storage 설정이기도 하다. 레거시(HS256) 프로젝트에서 Storage 때문에 이 값을 넣어도
+  HS256 토큰은 공유 비밀로 검증하고, 그 프로젝트의 JWKS에는 비대칭 키가 없으므로 비대칭 토큰은 `401`이다.
+- **실제 Supabase JWKS 응답은 검증하지 못했다.** 테스트는 테스트 안에서 만든 ES256·RS256 키 쌍과 루프백
+  JWKS 서버(`tests/test_jwks.py`)로만 확인했다. 출시 전에 실제 프로젝트로 로그인해 `/api/v1/me`가
+  `200`인지 확인한다.
 
 ## 데이터 접근 원칙
 

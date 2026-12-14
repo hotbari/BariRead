@@ -1,4 +1,4 @@
-"""테스트용 Supabase access token(HS256)."""
+"""테스트용 Supabase access token(HS256, 또는 비대칭 키로 서명한 ES256·RS256)."""
 
 import time
 import uuid
@@ -11,9 +11,10 @@ USER_ID = str(uuid.uuid4())
 
 def make_token(
     *,
-    secret: str = SECRET,
+    secret: object = SECRET,
     algorithm: str = "HS256",
     exp_offset: int = 3600,
+    headers: dict[str, object] | None = None,
     **overrides: object,
 ) -> str:
     now = int(time.time())
@@ -27,7 +28,7 @@ def make_token(
     }
     claims.update(overrides)
     claims = {k: v for k, v in claims.items() if v is not None}
-    return jwt.encode(claims, secret, algorithm=algorithm)
+    return jwt.encode(claims, secret, algorithm=algorithm, headers=headers)  # type: ignore[arg-type]
 
 
 def auth(token: str) -> dict[str, str]:

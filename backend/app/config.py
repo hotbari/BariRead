@@ -1,6 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
+import httpx
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -11,8 +12,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/bariread"
-    # Supabase JWT Secret은 32자 이상이다. 비어 있거나 짧으면 기동 시점에 실패시킨다.
-    supabase_jwt_secret: SecretStr = Field(min_length=32)
+    # Supabase JWT Secret(레거시 HS256 공유 비밀). 있으면 HS256 토큰을 검증하며
+    # 32자 이상이어야 한다.
+    # 이 값과 SUPABASE_URL(JWKS 검증)이 둘 다 비어 있으면 기동 시점에 실패시킨다.
+    supabase_jwt_secret: SecretStr = SecretStr("")
     # 쉼표로 구분한 origin 목록. 예: "http://localhost:3000,https://app.example.com"
     cors_origins: str = "http://localhost:3000"
 
@@ -22,6 +25,8 @@ class Settings(BaseSettings):
     storage_backend: Literal["local", "supabase"] = "local"
     # 상대 경로는 서버를 실행한 디렉터리(보통 backend/) 기준이다.
     storage_dir: str = "storage"
+    # Supabase 프로젝트 URL. 있으면 그 프로젝트의 JWKS로 비대칭 서명(ES256·RS256) 토큰을 검증하고,
+    # STORAGE_BACKEND=supabase면 Storage 접속에도 쓴다.
     supabase_url: str = ""
     supabase_service_role_key: SecretStr = SecretStr("")
     supabase_storage_bucket: str = "documents"
@@ -100,6 +105,44 @@ class Settings(BaseSettings):
             if value.startswith(prefix):
                 return "postgresql+psycopg://" + value.removeprefix(prefix)
         return value
+
+    @field_validator("supabase_jwt_secret")
+    @classmethod
+    def jwt_secret_long_enough(cls, value: SecretStr) -> SecretStr:
+        # 비어 있으면 HS256 검증을 끈다. 짧은 값은 잘못 붙여 넣은 것으로 보고
+        # 기동 시점에 실패시킨다.
+        if value.get_secret_value() and len(value.get_secret_value()) < 32:
+            raise ValueError("SUPABASE_JWT_SECRET은 32자 이상이어야 한다")
+        return value
+
+    @field_validator("supabase_url")
+    @classmethod
+    def supabase_url_is_https(cls, value: str) -> str:
+        # JWKS(토큰 검증 공개 키)를 받아 오는 주소다. http면 중간자가 키를 바꿔 끼울 수 있으므로
+        # https만 받는다. http는 로컬 테스트 서버(루프백)만 허용한다.
+        if not value:
+            return value
+        try:
+            url = httpx.URL(value)
+        except httpx.InvalidURL as exc:
+            raise ValueError(f"SUPABASE_URL을 해석하지 못했다: {exc}") from exc
+        loopback = url.scheme == "http" and url.host in ("localhost", "127.0.0.1", "::1")
+        if not url.host or not (url.scheme == "https" or loopback):
+            raise ValueError(
+                "SUPABASE_URL은 https://<ref>.supabase.co 형식이어야 한다"
+                "(http는 localhost·127.0.0.1·::1만 허용)"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def require_token_verification_key(self) -> "Settings":
+        # .env.example을 그대로 복사한 빈 값은 요청 시 401이 아니라 기동 시점에 실패해야 한다.
+        if not (self.supabase_jwt_secret.get_secret_value() or self.supabase_url):
+            raise ValueError(
+                "토큰 검증 키가 없다: SUPABASE_JWT_SECRET(HS256)이나 SUPABASE_URL(JWKS) 중 "
+                "하나 이상이 필요하다"
+            )
+        return self
 
     @model_validator(mode="after")
     def require_supabase_storage_settings(self) -> "Settings":
