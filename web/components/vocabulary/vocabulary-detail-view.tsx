@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { AiNotice } from "@/components/reader/analysis-results";
+import { PersonalizedExamplesSection } from "@/components/vocabulary/personalized-examples";
 import { ContextSection, WordExplanation, WordNote } from "@/components/vocabulary/word-details";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -131,6 +132,7 @@ export function VocabularyDetailView({ vocabularyId }: { vocabularyId: string })
       <AiNotice />
       <WordExplanation word={word} note={<WordNote note={word.note} onSave={handleSaveNote} />} />
       <ContextSection contexts={word.contexts} documentTitles={documentTitles} onDelete={handleDeleteContext} />
+      <PersonalizedExamplesSection vocabularyId={word.id} />
       <section aria-label="단어 삭제" className="flex flex-col gap-2 border-t pt-4">
         {!confirming ? (
           <Button type="button" variant="outline" className="h-11 w-fit gap-2 px-4" onClick={() => setConfirming(true)}>

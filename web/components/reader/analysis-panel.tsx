@@ -51,7 +51,7 @@ function useSheetAvoidance(open: boolean, sheetRef: RefObject<HTMLElement | null
   }, [open, sheetRef, trigger]);
 }
 
-function ErrorView({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+export function ErrorView({ error, onRetry }: { error: unknown; onRetry: () => void }) {
   const view = describeAiError(error);
   const resetPassed = useIsPast(view.resetsAt);
   const retryDisabled = view.limitReached && (!view.resetsAt || !resetPassed);
