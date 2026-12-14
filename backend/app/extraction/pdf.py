@@ -9,7 +9,8 @@ PyMuPDF가 스레드 안전하지 않은 문제도 피한다. 자식 프로세�
 
 - 벽시계 시한(PdfLimits.timeout_seconds): 넘으면 프로세스를 죽인다.
 - 메모리(PdfLimits.memory_bytes): RLIMIT_AS. Linux에서 적용되고, 적용할 수 없는 OS(macOS,
-  Windows)에서는 시한과 아래 측정만 막는다.
+  Windows)에서는 시한과 아래 측정만 막는다. 한도를 넘긴 할당 실패는 MemoryError나 MuPDF의
+  RuntimeError(_ALLOCATION_FAILED)로 올라온다.
 - 페이지 콘텐츠 측정(PdfLimits.page_content_bytes): 텍스트를 뽑기 전에 페이지의 콘텐츠 스트림과
   그 페이지가 그리는 Form XObject를 그린 횟수만큼 더한 크기를 잰다. 글자 하나를 그리는 데 1바이트
   이상 들므로 페이지 하나의 글자 수(와 추출에 드는 메모리)가 이 안에 든다.
@@ -59,6 +60,13 @@ _STRING_PART = re.compile(rb"\\.|[()]", re.DOTALL)
 _INLINE_IMAGE_END = re.compile(rb"[" + _WS + rb"]EI(?=[" + _WS + rb"()<>\[\]{}/%]|$)")
 _NAME_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")
 _FILTER_NAME = re.compile(r"/(\w+)")
+# MuPDF는 할당에 실패하면 FZ_ERROR_SYSTEM으로 "calloc (4104 x 1 bytes) failed" 등을 던지고
+# PyMuPDF는 이를 RuntimeError("code=2: …")로 올린다(RLIMIT_AS를 넘긴 Linux에서 MemoryError 대신
+# 이것이 온다). 크기 계산이 넘친 "… failed (overflow)"는 파일에 적힌 크기가 잘못된 것이라
+# 손상으로 둔다.
+_ALLOCATION_FAILED = re.compile(
+    rf"code={pymupdf.mupdf.FZ_ERROR_SYSTEM}: (?:malloc|calloc|realloc) \([^)]*\) failed"
+)
 # 크기를 직접 재지 못하는 필터(LZW, RunLength 등)는 풀어서 재되, 압축된 크기가 예산의 이 비율보다
 # 큰 스트림은 풀지 않고 거부한다(RunLength는 최대 128배까지 늘어난다).
 _UNMEASURED_EXPANSION = 128
@@ -263,6 +271,8 @@ def _extract_pdf(data: bytes, limits: PdfLimits) -> ExtractedDocument:
                 if chars > limits.max_text_chars:
                     raise _too_large()
         except (pymupdf.FileDataError, RuntimeError) as exc:
+            if _ALLOCATION_FAILED.fullmatch(str(exc)):
+                raise _too_large() from exc
             raise ExtractionError("PDF_INVALID", "PDF 파일이 손상되어 본문을 읽을 수 없다") from exc
         metadata = document.metadata or {}
     if not paragraphs:

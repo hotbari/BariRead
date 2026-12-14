@@ -4,11 +4,12 @@ import sys
 import time
 from datetime import date
 
+import pymupdf
 import pytest
 
 from app.extraction import ExtractionError, Paragraph, normalize_text, segment_paragraphs
 from app.extraction.fetch import FetchedPage
-from app.extraction.pdf import PdfLimits, extract_pdf
+from app.extraction.pdf import PdfLimits, _extract_pdf, extract_pdf
 from app.extraction.web import extract_html
 from tests import local_site, pdfs
 
@@ -128,6 +129,32 @@ def test_pdf_extraction_memory_limit() -> None:
     with pytest.raises(ExtractionError) as info:
         extract_pdf(pdfs.flate_bomb_pdf(), limits)
     assert info.value.code == "PDF_TOO_LARGE"
+
+
+@pytest.mark.parametrize(
+    ("message", "code"),
+    [
+        # Linux CI에서 RLIMIT_AS를 넘겼을 때 get_text가 실제로 낸 메시지(FZ_ERROR_SYSTEM = 2)
+        ("code=2: calloc (4104 x 1 bytes) failed", "PDF_TOO_LARGE"),
+        ("code=2: realloc (357618240 bytes) failed", "PDF_TOO_LARGE"),
+        ("code=2: malloc (1048576 bytes) failed", "PDF_TOO_LARGE"),
+        # 크기 계산이 넘친 것은 메모리 한도가 아니라 파일에 적힌 크기가 잘못된 것이다.
+        ("code=2: calloc (4294967296 x 4294967296 bytes) failed (overflow)", "PDF_INVALID"),
+        ("code=7: syntax error in content stream", "PDF_INVALID"),
+    ],
+    ids=["calloc", "realloc", "malloc", "overflow", "format"],
+)
+def test_mupdf_errors_during_text_extraction_are_classified(
+    monkeypatch: pytest.MonkeyPatch, message: str, code: str
+) -> None:
+    # 자식 프로세스 없이 _extract_pdf를 직접 불러 MuPDF 예외의 분류만 본다(모든 OS에서 돈다).
+    def fail(*args: object, **kwargs: object) -> None:
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(pymupdf.Page, "get_text", fail)
+    with pytest.raises(ExtractionError) as info:
+        _extract_pdf(pdfs.text_pdf(), PdfLimits())
+    assert info.value.code == code
 
 
 # --- HTML(Trafilatura) ---

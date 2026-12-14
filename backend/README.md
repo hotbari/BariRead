@@ -191,12 +191,36 @@ FastAPI 기본 형식(`detail` 배열)이다. AI 호출 오류는 여기에 `cod
   넘으면 `PDF_TOO_LARGE`다.
   - 벽시계 120초(넘으면 자식 프로세스를 죽인다)
   - 메모리 2GiB(`RLIMIT_AS`. Linux에서만 적용되고 macOS·Windows에서는 아래 측정과 시한으로 막는다)
+    한도를 넘긴 할당 실패는 Python의 `MemoryError`, MuPDF의 `RuntimeError("code=2: calloc (4104 x 1 bytes)
+    failed")`(FZ_ERROR_SYSTEM의 `malloc`·`calloc`·`realloc` 실패) 두 형태로 올라오고 둘 다 `PDF_TOO_LARGE`다.
+    자식이 결과를 보내지 못하고 죽어도 `PDF_TOO_LARGE`다. 크기 계산이 넘친 `… failed (overflow)`와 그 밖의
+    MuPDF 오류는 파일 손상으로 보고 `PDF_INVALID`로 둔다.
   - 페이지 콘텐츠 4MiB: 텍스트를 뽑기 전에 콘텐츠 스트림과 그 페이지가 그리는 Form XObject를 그린
     횟수만큼(중첩 포함) 더한 크기를 잰다. 그린 횟수는 콘텐츠를 PDF 문법대로 토큰화해 센다(주석, 리터럴·16진
     문자열, 인라인 이미지 데이터를 건너뛰고 이름의 `#xx` 이스케이프를 푼다). Flate·ASCIIHex·ASCII85는 한도까지만 풀어 재고, 그 밖의
     필터(LZW·RunLength 등)는 압축된 크기가 32KiB 이하인 스트림만 풀어 잰다. 글자 하나를 그리는 데
     1바이트 이상 들므로 페이지 하나의 글자 수도 이 안에 든다.
   - 추출 글자 수 1천만
+- Linux에서 메모리 한도 초과가 `PDF_INVALID`로 분류되던 문제(2026-12-14 수정, mission-6 `pdf-limit`)
+  - 증상: `tests/test_extraction.py::test_pdf_extraction_memory_limit`(Linux에서만 실행)가 GitHub Actions
+    실행 49203320691에서 `assert 'PDF_INVALID' == 'PDF_TOO_LARGE'`로 실패했다. macOS는 `RLIMIT_AS`를 줄일 수
+    없어 이 테스트가 skip되므로 로컬에서는 드러나지 않았다.
+  - 원인(Actions 진단 실행 49256437008에서 확인): 자식 프로세스의 할당이 `RLIMIT_AS`에 막히면 MuPDF는
+    `FZ_ERROR_SYSTEM`(2)을 던지고 PyMuPDF는 이를 `MemoryError`가 아닌 `RuntimeError`로
+    `page.get_text` → `page_get_textpage`에서 올린다. 메시지는 768MiB 한도에서
+    `code=2: calloc (4104 x 1 bytes) failed`, 512MiB에서 `code=2: realloc (357618240 bytes) failed`였고
+    1536MiB 한도와 XObject 폭탄(768MiB)도 같은 형태였다. `_extract_pdf`는 텍스트 추출 중의 `RuntimeError`를
+    모두 손상으로 보았기 때문에 `PDF_INVALID`가 되었다. 같은 실행에서 손상 PDF(`corrupted_pdf`)는
+    `pymupdf.open`에서 `FileDataError`(원인 `FzErrorFormat('no objects found')`)로 실패해 따로 구분된다.
+  - 수정: 텍스트 추출 중 `RuntimeError`의 메시지가 `code=2: malloc|calloc|realloc (…) failed`와 정확히
+    맞을 때만 `PDF_TOO_LARGE`로 바꾼다. `RLIMIT_AS` 값과 시한은 바꾸지 않았다.
+  - 영향: 수정 전 Linux 운영에서 메모리 한도(기본 2GiB)에 걸린 PDF는 `failure_code`가 `PDF_INVALID`, 메시지가
+    "PDF 파일이 손상되어 본문을 읽을 수 없다"로 남아 사용자에게 손상된 파일로 안내되었다. 메모리 보호 자체(자식
+    프로세스만 실패하고 API 프로세스는 살아남는 것)는 수정 전에도 동작했다. 운영 기본값(페이지 콘텐츠 4MiB
+    측정을 통과한 PDF)에서 실제로 메모리 한도까지 가는 파일이 있었는지는 확인하지 못했다.
+  - 확인하지 못한 것: `pymupdf.open` 단계의 할당 실패는 재현하지 못했다. 이 단계에서는 PyMuPDF가
+    `FileDataError`로 감싸므로 지금도 `PDF_INVALID`가 된다. 메시지 형식은 PyMuPDF 1.28.2(MuPDF 1.28.2)에서
+    확인한 것이며, 버전을 올려 형식이 바뀌면 `test_pdf_extraction_memory_limit`(Linux CI)가 실패해 드러난다.
 - 웹(Trafilatura): 아래 "웹 페이지 가져오기"로 받은 HTML에서 제목·작성자·발행일(`published_date`)·
   본문을 뽑는다. 문단은 Trafilatura가 나눈 본문 줄이고 `page_number`는 null이다.
 
