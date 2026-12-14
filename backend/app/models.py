@@ -402,7 +402,8 @@ class AIUsage(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    # word_analysis, sentence_analysis, translation, full_translation(app.ai.provider.AIKind)
+    # word_analysis, sentence_analysis, translation, full_translation, personalized_examples
+    # (app.ai.provider.AIKind)
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
     model: Mapped[str] = mapped_column(String(100), nullable=False)
     input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
@@ -423,8 +424,9 @@ class AIUsage(Base):
 class AICache(Base):
     """AI 결과 캐시(PRD 6.4 동일 입력은 캐시 활용). 사용자별이며 다른 사용자와 공유하지 않는다.
 
-    cache_key는 사용자·종류·모델·프롬프트 버전·목표 언어·선택 텍스트·문맥의 SHA-256이다.
-    문서를 지우면 그 문서에서 만든 캐시도 지워진다.
+    cache_key는 사용자·종류·모델·프롬프트 버전·목표 언어·입력(선택 텍스트·문맥 등)의 SHA-256이다.
+    행은 결과를 만든 원천 하나에 묶인다: 단어·문장 분석은 문서(document_id), 개인별 예문은 저장
+    단어(vocabulary_id). 원천을 지우면 그 캐시도 지워진다.
     """
 
     __tablename__ = "ai_cache"
@@ -433,8 +435,11 @@ class AICache(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    document_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
+    document_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), index=True
+    )
+    vocabulary_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("vocabulary.id", ondelete="CASCADE"), index=True
     )
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
     cache_key: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -446,4 +451,7 @@ class AICache(Base):
     __table_args__ = (
         # 이 제약의 인덱스가 캐시 조회도 맡는다.
         UniqueConstraint("user_id", "cache_key", name="uq_ai_cache_user_key"),
+        CheckConstraint(
+            "num_nonnulls(document_id, vocabulary_id) = 1", name="ck_ai_cache_one_source"
+        ),
     )

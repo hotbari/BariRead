@@ -1036,6 +1036,110 @@
         ]
       }
     },
+    "/api/v1/ai/personalized-examples": {
+      "post": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "Create Personalized Examples",
+        "description": "본인이 저장한 단어와 그 문맥(최근 3개)을 참고해 새 예문을 만든다(PRD 2.7).\n\n사용량·일일 한도·캐시·동시 호출 상한은 단어·문장 분석과 같다. 같은 입력(단어·문맥·설정·목표\n언어)의 결과는 캐시에서 돌려주고 AI를 부르지 않는다. 사용자의 영어 수준을 진단하지 않는다.",
+        "operationId": "create_personalized_examples_api_v1_ai_personalized_examples_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalizedExamplesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalizedExamplesRead"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "없거나 다른 사용자의 리소스",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "요청 값 검증 실패(detail 배열) 또는 AI가 예문 생성을 거부함(code AI_REFUSED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/HTTPValidationError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AIErrorDetail"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "오늘의 AI 호출 한도 초과(Retry-After 포함)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIDailyLimitDetail"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "AI 응답이 검증을 통과하지 못함(AI_INVALID_RESPONSE, 재시도 가능) 또는 공급자 설정 오류(AI_PROVIDER_ERROR)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "AI 공급자 일시 오류(AI_UNAVAILABLE, Retry-After가 있을 수 있다) 또는 동시 AI 호출 상한 초과(AI_BUSY, Retry-After 포함). 둘 다 재시도 가능",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorDetail"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "AI 응답 시간 초과(AI_TIMEOUT)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIErrorDetail"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/ai/usage": {
       "get": {
         "tags": [
@@ -2293,6 +2397,33 @@
         }
       }
     },
+    "/api/v1/stats/summary": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "Read Summary",
+        "description": "본인 학습 통계: 저장 단어 수·상태별 수, 이번 주(UTC 월요일 시작) 복습 수와 성공률(GOOD·EASY),\n독서 활동, 자주 틀리는 단어(AGAIN 횟수 상위). 정의는 backend/README.md \"학습 통계\".",
+        "operationId": "read_summary_api_v1_stats_summary_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatsSummary"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/me": {
       "get": {
         "summary": "Read Me",
@@ -3241,6 +3372,139 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "MissedWordRead": {
+        "properties": {
+          "vocabulary_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Vocabulary Id"
+          },
+          "term": {
+            "type": "string",
+            "title": "Term",
+            "description": "저장한 단어(표면형)"
+          },
+          "again_count": {
+            "type": "integer",
+            "title": "Again Count",
+            "description": "지금까지 받은 AGAIN(다시 학습) 평가 수"
+          }
+        },
+        "type": "object",
+        "required": [
+          "vocabulary_id",
+          "term",
+          "again_count"
+        ],
+        "title": "MissedWordRead"
+      },
+      "PersonalizedExample": {
+        "properties": {
+          "sentence": {
+            "type": "string",
+            "title": "Sentence",
+            "description": "저장한 단어를 쓴 새 원문 언어 예문"
+          },
+          "translation": {
+            "type": "string",
+            "title": "Translation",
+            "description": "예문의 목표 언어 번역"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sentence",
+          "translation"
+        ],
+        "title": "PersonalizedExample"
+      },
+      "PersonalizedExamplesRead": {
+        "properties": {
+          "vocabulary_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Vocabulary Id"
+          },
+          "term": {
+            "type": "string",
+            "title": "Term",
+            "description": "저장한 단어(표면형)"
+          },
+          "lemma": {
+            "type": "string",
+            "title": "Lemma",
+            "description": "기본형"
+          },
+          "examples": {
+            "items": {
+              "$ref": "#/components/schemas/PersonalizedExample"
+            },
+            "type": "array",
+            "title": "Examples",
+            "description": "새 예문(최대 AI_PERSONALIZED_EXAMPLE_COUNT개, 예문·번역 각각 최대 AI_PERSONALIZED_EXAMPLE_MAX_CHARS자)"
+          },
+          "contexts_used": {
+            "type": "integer",
+            "title": "Contexts Used",
+            "description": "참고한 저장 문맥 수(최근 것부터 최대 3개, 없으면 0)"
+          },
+          "ai_generated": {
+            "type": "boolean",
+            "title": "Ai Generated",
+            "description": "항상 true. AI가 만든 예문이며 검증된 사전 예문이 아니다(PRD 9.3, 12장 원칙 6)",
+            "default": true
+          },
+          "cached": {
+            "type": "boolean",
+            "title": "Cached",
+            "description": "같은 입력의 저장된 결과를 돌려줬으면 true(AI를 부르지 않음)"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "description": "결과를 만든 모델"
+          }
+        },
+        "type": "object",
+        "required": [
+          "vocabulary_id",
+          "term",
+          "lemma",
+          "examples",
+          "contexts_used",
+          "cached",
+          "model"
+        ],
+        "title": "PersonalizedExamplesRead",
+        "description": "저장한 단어와 그 문맥을 참고해 AI가 만든 새 예문. 사용자의 영어 수준을 진단하지 않는다."
+      },
+      "PersonalizedExamplesRequest": {
+        "properties": {
+          "vocabulary_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Vocabulary Id",
+            "description": "본인이 저장한 단어"
+          },
+          "target_language": {
+            "type": "string",
+            "maxLength": 16,
+            "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$",
+            "title": "Target Language",
+            "description": "번역 언어(BCP 47)",
+            "default": "ko",
+            "examples": [
+              "ko"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "vocabulary_id"
+        ],
+        "title": "PersonalizedExamplesRequest"
+      },
       "ReadingPosition": {
         "properties": {
           "last_position": {
@@ -3373,6 +3637,27 @@
         "type": "object",
         "title": "ReadingSessionUpdate",
         "description": "보낸 필드만 바꾼다. ended_at은 시간대가 있는 시각이어야 하고 started_at보다 앞설 수 없다."
+      },
+      "ReadingStats": {
+        "properties": {
+          "documents_read": {
+            "type": "integer",
+            "title": "Documents Read",
+            "description": "독서 세션을 연 서로 다른 본인 문서 수"
+          },
+          "session_count": {
+            "type": "integer",
+            "title": "Session Count",
+            "description": "본인 독서 세션 수"
+          }
+        },
+        "type": "object",
+        "required": [
+          "documents_read",
+          "session_count"
+        ],
+        "title": "ReadingStats",
+        "description": "독서 활동(지금까지 전체). 문서를 지우면 그 문서의 독서 세션도 빠진다."
       },
       "RelatedWord": {
         "properties": {
@@ -3785,6 +4070,43 @@
           "difference"
         ],
         "title": "SimilarWord"
+      },
+      "StatsSummary": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of",
+            "description": "집계 기준 시각(UTC)"
+          },
+          "vocabulary": {
+            "$ref": "#/components/schemas/VocabularyStats"
+          },
+          "reviews_this_week": {
+            "$ref": "#/components/schemas/WeeklyReviewStats"
+          },
+          "reading": {
+            "$ref": "#/components/schemas/ReadingStats"
+          },
+          "frequently_missed": {
+            "items": {
+              "$ref": "#/components/schemas/MissedWordRead"
+            },
+            "type": "array",
+            "title": "Frequently Missed",
+            "description": "AGAIN 평가가 한 번 이상인 단어를 AGAIN 횟수가 많은 순(같으면 단어, id 순)으로 최대 STATS_MISSED_WORDS_LIMIT개"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "vocabulary",
+          "reviews_this_week",
+          "reading",
+          "frequently_missed"
+        ],
+        "title": "StatsSummary",
+        "description": "본인 학습 통계. 사용자의 영어 수준을 진단하지 않으며 기록된 활동만 센다(PRD 2.7)."
       },
       "TermNote": {
         "properties": {
@@ -4731,6 +5053,51 @@
         ],
         "title": "VocabularySaveResult"
       },
+      "VocabularyStats": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "본인 저장 단어 수"
+          },
+          "by_status": {
+            "$ref": "#/components/schemas/VocabularyStatusCounts",
+            "description": "학습 상태별 저장 단어 수"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "by_status"
+        ],
+        "title": "VocabularyStats"
+      },
+      "VocabularyStatusCounts": {
+        "properties": {
+          "NEW": {
+            "type": "integer",
+            "title": "New",
+            "description": "신규"
+          },
+          "LEARNING": {
+            "type": "integer",
+            "title": "Learning",
+            "description": "학습 중"
+          },
+          "MASTERED": {
+            "type": "integer",
+            "title": "Mastered",
+            "description": "숙달"
+          }
+        },
+        "type": "object",
+        "required": [
+          "NEW",
+          "LEARNING",
+          "MASTERED"
+        ],
+        "title": "VocabularyStatusCounts"
+      },
       "VocabularyUpdate": {
         "properties": {
           "note": {
@@ -4752,6 +5119,54 @@
         ],
         "title": "VocabularyUpdate",
         "description": "단어의 사용자 메모만 바꾼다. 분석 결과·학습 상태·문맥은 바꾸지 않는다."
+      },
+      "WeeklyReviewStats": {
+        "properties": {
+          "week_start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Week Start",
+            "description": "이번 주 시작(UTC 월요일 00:00, 포함)"
+          },
+          "week_end": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Week End",
+            "description": "다음 주 시작(UTC 월요일 00:00, 포함하지 않음)"
+          },
+          "review_count": {
+            "type": "integer",
+            "title": "Review Count",
+            "description": "이번 주에 기록한 복습 평가 수"
+          },
+          "success_count": {
+            "type": "integer",
+            "title": "Success Count",
+            "description": "그중 성공(GOOD·EASY) 수"
+          },
+          "success_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Rate",
+            "description": "success_count / review_count(0~1). 이번 주 평가가 없으면 null"
+          }
+        },
+        "type": "object",
+        "required": [
+          "week_start",
+          "week_end",
+          "review_count",
+          "success_count",
+          "success_rate"
+        ],
+        "title": "WeeklyReviewStats",
+        "description": "이번 주 복습. 주는 UTC 월요일 00:00부터 다음 월요일 00:00 전까지다."
       },
       "WordAnalysisRead": {
         "properties": {

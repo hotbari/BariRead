@@ -57,6 +57,10 @@ class Settings(BaseSettings):
     ai_translation_max_chars: int = Field(default=2000, gt=0)
     # 전체 번역에서 문단(세그먼트) 하나의 최대 글자 수. 넘는 문단은 AI에 보내지 않고 실패로 둔다.
     ai_paragraph_max_chars: int = Field(default=4000, gt=0)
+    # 개인별 예문: 한 번에 만드는 예문 수와 예문·번역 하나의 최대 글자 수. 글자 수를 넘는 예문이
+    # 있으면 검증 실패로 보고 다시 부른다(단어·문장 분석의 검증 실패와 같다).
+    ai_personalized_example_count: int = Field(default=3, gt=0, le=10)
+    ai_personalized_example_max_chars: int = Field(default=200, gt=0)
     # 사용자 한 명이 UTC 하루에 할 수 있는 AI 호출(캐시 적중 제외) 수. 넘으면 429
     ai_daily_request_limit: int = Field(default=200, gt=0)
     # 공급자가 토큰을 돌려주지 않은 실패(연결 실패·5xx·시간 초과)를 하루 이만큼까지는 한도에 세지
@@ -85,6 +89,8 @@ class Settings(BaseSettings):
     annotation_note_max_chars: int = Field(default=4000, gt=0)
     # 오늘의 복습 한 번에 돌려주는 단어 수. user_preferences.daily_review_limit이 있으면 그 값.
     review_daily_limit: int = Field(default=20, gt=0)
+    # 학습 통계: 자주 틀리는 단어(AGAIN 횟수 상위)로 돌려주는 최대 단어 수
+    stats_missed_words_limit: int = Field(default=10, gt=0)
 
     @field_validator("database_url")
     @classmethod
