@@ -1,6 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
+import httpx
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -112,6 +113,25 @@ class Settings(BaseSettings):
         # 기동 시점에 실패시킨다.
         if value.get_secret_value() and len(value.get_secret_value()) < 32:
             raise ValueError("SUPABASE_JWT_SECRET은 32자 이상이어야 한다")
+        return value
+
+    @field_validator("supabase_url")
+    @classmethod
+    def supabase_url_is_https(cls, value: str) -> str:
+        # JWKS(토큰 검증 공개 키)를 받아 오는 주소다. http면 중간자가 키를 바꿔 끼울 수 있으므로
+        # https만 받는다. http는 로컬 테스트 서버(루프백)만 허용한다.
+        if not value:
+            return value
+        try:
+            url = httpx.URL(value)
+        except httpx.InvalidURL as exc:
+            raise ValueError(f"SUPABASE_URL을 해석하지 못했다: {exc}") from exc
+        loopback = url.scheme == "http" and url.host in ("localhost", "127.0.0.1", "::1")
+        if not url.host or not (url.scheme == "https" or loopback):
+            raise ValueError(
+                "SUPABASE_URL은 https://<ref>.supabase.co 형식이어야 한다"
+                "(http는 localhost·127.0.0.1·::1만 허용)"
+            )
         return value
 
     @model_validator(mode="after")

@@ -24,7 +24,7 @@ from pydantic import ValidationError
 from app.config import Settings
 from app.jwks import JwksCache, jwks_url
 from tests.conftest import Api
-from tests.local_site import LocalSite, respond, wait_then
+from tests.local_site import LocalSite, drip, drip_headers, respond, wait_then
 from tests.tokens import SECRET, auth, make_token
 
 JWKS_PATH = "/auth/v1/.well-known/jwks.json"
@@ -255,6 +255,88 @@ def test_failure_after_ttl_does_not_keep_stale_keys(
     assert fetch_count(jwks_site) == 3
 
 
+def wait_for_fetches(site: LocalSite, count: int) -> None:
+    deadline = time.monotonic() + 5
+    while fetch_count(site) < count:
+        assert time.monotonic() < deadline, f"JWKS 조회가 {count}번 오지 않았다"
+        time.sleep(0.01)
+
+
+def test_fresh_key_does_not_wait_for_refresh(
+    make_cache: Callable[..., JwksCache], jwks_site: LocalSite, clock: FakeClock
+) -> None:
+    cache = make_cache()
+    assert cache.get_key("ec-1") is not None
+    release = threading.Event()
+    jwks_site.routes[JWKS_PATH] = wait_then(
+        release, respond(jwks_body(EC_JWK, RSA_JWK), content_type=JSON)
+    )
+    clock.advance(30)
+    # 위조 kid가 일으킨 재조회가 응답을 기다리는 동안에도 신선한 키는 바로 돌려준다.
+    refresh = threading.Thread(target=cache.get_key, args=("forged",))
+    refresh.start()
+    try:
+        wait_for_fetches(jwks_site, 2)
+        started = time.monotonic()
+        assert cache.get_key("ec-1") is not None
+        assert time.monotonic() - started < 0.5
+    finally:
+        release.set()
+        refresh.join(timeout=5)
+
+
+@pytest.mark.parametrize("slow", [drip, drip_headers], ids=["slow-body", "slow-headers"])
+def test_fetch_has_total_deadline(
+    make_cache: Callable[..., JwksCache], jwks_site: LocalSite, slow: Any
+) -> None:
+    # 바이트를 0.05초마다 보내 단계별 대기 시간은 넘지 않지만, 조회 전체는 timeout 안에 끝나야 한다.
+    jwks_site.routes[JWKS_PATH] = slow(jwks_site.stop, 0.05)
+    cache = make_cache(timeout=0.5)
+    result: list[object] = []
+    fetching = threading.Thread(target=lambda: result.append(cache.get_key("ec-1")))
+    fetching.start()
+    fetching.join(timeout=3)
+    assert not fetching.is_alive(), "JWKS 조회가 전체 시간 상한을 넘어 계속되었다"
+    assert result == [None]
+
+
+def test_failed_refetch_for_unknown_kid_keeps_fresh_keys(
+    make_cache: Callable[..., JwksCache], jwks_site: LocalSite, clock: FakeClock
+) -> None:
+    cache = make_cache()
+    assert cache.get_key("ec-1") is not None
+    jwks_site.routes[JWKS_PATH] = respond("down", status=503, content_type="text/plain")
+    clock.advance(30)
+    assert cache.get_key("forged") is None  # 모르는 kid로 재조회했지만 실패
+    assert fetch_count(jwks_site) == 2
+    # 실패한 재조회가 TTL 안의 키를 지우지 않는다.
+    assert cache.get_key("ec-1") is not None
+    clock.advance(569)  # 첫 조회에서 599초
+    assert cache.get_key("ec-1") is not None
+    # TTL이 지나면 다시 조회하고, 실패하면 지난 키를 쓰지 않는다(fail closed).
+    clock.advance(1)
+    assert cache.get_key("ec-1") is None
+    assert fetch_count(jwks_site) == 3
+
+
+def test_invalid_url_fails_closed(caplog: pytest.LogCaptureFixture) -> None:
+    # 설정 검증을 거치지 않은 잘못된 주소도 500이 아니라 키 없음(401)으로 끝난다.
+    cache = JwksCache("http://[::1")
+    with caplog.at_level(logging.WARNING, logger="app.jwks"):
+        assert cache.get_key("ec-1") is None
+    assert "JWKS 조회 실패" in caplog.text
+
+
+def test_unknown_kid_is_truncated_in_log(
+    make_cache: Callable[..., JwksCache], caplog: pytest.LogCaptureFixture
+) -> None:
+    cache = make_cache()
+    with caplog.at_level(logging.WARNING, logger="app.jwks"):
+        assert cache.get_key("k" * 10_000) is None
+    assert "k" * 64 in caplog.text
+    assert "k" * 65 not in caplog.text
+
+
 def test_only_asymmetric_keys_with_kid_are_used(
     make_cache: Callable[..., JwksCache], jwks_site: LocalSite
 ) -> None:
@@ -404,3 +486,34 @@ def test_settings_require_secret_or_url() -> None:
         _env_file=None, supabase_jwt_secret="", supabase_url="https://abc.supabase.co"
     )
     assert settings.supabase_url == "https://abc.supabase.co"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://abc.supabase.co",
+        "http://10.0.0.1:54321",
+        "abc.supabase.co",
+        " ",
+        "https://",
+        "ftp://abc.supabase.co",
+        "http://[::1",
+    ],
+)
+def test_settings_reject_invalid_supabase_url(url: str) -> None:
+    with pytest.raises(ValidationError, match="SUPABASE_URL"):
+        Settings(_env_file=None, supabase_url=url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://abc.supabase.co",
+        "https://abc.supabase.co/",
+        "http://127.0.0.1:54321",
+        "http://localhost:54321",
+        "http://[::1]:54321",
+    ],
+)
+def test_settings_accept_https_or_loopback_http(url: str) -> None:
+    assert Settings(_env_file=None, supabase_url=url).supabase_url == url
