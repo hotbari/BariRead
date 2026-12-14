@@ -453,8 +453,11 @@ def test_openapi_snapshot_fixes_vocabulary_and_review_contract() -> None:
         "GOOD",
         "EASY",
     ]
-    for field in ("items", "total_due", "limit"):
-        assert field in schemas["ReviewQueue"]["properties"]
+    queue = schemas["ReviewQueue"]
+    for field in ("items", "total_due", "limit", "daily_limit", "done_today", "limit_reached"):
+        assert field in queue["properties"]
+        assert field in queue["required"]
+    assert queue["properties"]["limit_reached"]["type"] == "boolean"
 
 
 # --- c2: 오늘의 복습과 평가 기록 --------------------------------------------------------------
@@ -479,7 +482,14 @@ def test_today_returns_only_own_due_words_oldest_first(
     save_swollen(api, bob)
 
     # 저장 직후에는 복습할 단어가 없다.
-    assert today(api, alice) == {"items": [], "total_due": 0, "limit": 20}
+    assert today(api, alice) == {
+        "items": [],
+        "total_due": 0,
+        "limit": 20,
+        "daily_limit": 20,
+        "done_today": 0,
+        "limit_reached": False,
+    }
     clock.now = NOW + timedelta(days=1, hours=1)
     queue = today(api, alice)
     assert [w["id"] for w in queue["items"]] == ids[:2]
@@ -504,12 +514,91 @@ def test_today_is_capped_by_daily_review_limit(
 
     queue = today(api, alice)
     assert (len(queue["items"]), queue["total_due"], queue["limit"]) == (2, 3, 2)
+    assert queue["daily_limit"] == 2
     with psycopg.connect(api.dsn, autocommit=True) as conn:
         conn.execute(
             "INSERT INTO user_preferences (user_id, daily_review_limit) VALUES (%s, 1)", (alice,)
         )
     queue = today(api, alice)
     assert (len(queue["items"]), queue["total_due"], queue["limit"]) == (1, 3, 1)
+    assert queue["daily_limit"] == 1
+
+
+def save_words(api: Api, user: uuid.UUID, words: tuple[str, ...]) -> list[str]:
+    text = "Ancient rivers carve deep canyons."
+    document_id, [segment_id] = make_document(api, user, [text])
+    ids = []
+    for word in words:
+        body = word_body(document_id, segment_id, text, word, lemma=word.lower())
+        ids.append(save(api, user, body, 201).json()["vocabulary"]["id"])
+    return ids
+
+
+def test_daily_limit_counts_todays_reviews_and_does_not_block_rating(
+    make_api: Callable[..., Api], alice: uuid.UUID
+) -> None:
+    api = make_api(review_daily_limit=2)
+    clock = Clock()
+    api.app.dependency_overrides[get_now] = lambda: clock.now
+    ids = save_words(api, alice, ("Ancient", "rivers", "carve", "deep"))
+    clock.advance(days=1)
+
+    shown = today(api, alice)
+    assert [w["id"] for w in shown["items"]] == ids[:2]
+    assert (shown["total_due"], shown["done_today"], shown["limit_reached"]) == (4, 0, False)
+
+    # 평가한 만큼 남은 한도가 준다. 다시 불러도 한도가 새로 채워지지 않는다.
+    assert review(api, alice, ids[0], "GOOD").status_code == 201
+    queue = today(api, alice)
+    assert [w["id"] for w in queue["items"]] == [ids[1]]
+    assert (queue["total_due"], queue["done_today"], queue["limit_reached"]) == (3, 1, False)
+
+    assert review(api, alice, ids[1], "GOOD").status_code == 201
+    queue = today(api, alice)
+    assert queue["items"] == []
+    assert (queue["daily_limit"], queue["done_today"], queue["limit_reached"]) == (2, 2, True)
+    # total_due는 한도와 무관하게 복습 시각이 지난 전체 수다.
+    assert queue["total_due"] == 2
+
+    # 한도에 닿은 뒤에도 평가는 막지 않는다(이미 화면에 있던 카드). 단어 수는 그대로 센다.
+    assert review(api, alice, ids[2], "AGAIN").status_code == 201
+    queue = today(api, alice)
+    assert (queue["items"], queue["total_due"], queue["done_today"]) == ([], 1, 3)
+    assert queue["limit_reached"] is True
+    # 기존 409·404는 그대로다.
+    assert review(api, alice, ids[0], "GOOD").status_code == 409
+    assert review(api, alice, str(uuid.uuid4()), "GOOD").status_code == 404
+
+    # 다음 UTC 날에는 한도가 다시 2다(AGAIN 단어는 하루 뒤 다시 나온다).
+    clock.now = NOW + timedelta(days=2)
+    queue = today(api, alice)
+    assert (queue["done_today"], queue["limit_reached"]) == (0, False)
+    assert [w["id"] for w in queue["items"]] == [ids[3], ids[2]]
+
+
+def test_done_today_starts_at_utc_midnight_and_counts_only_own_reviews(
+    api: Api, alice: uuid.UUID, bob: uuid.UUID, clock: Clock
+) -> None:
+    ids = save_words(api, alice, ("Ancient", "rivers", "carve"))
+    [bob_word] = save_words(api, bob, ("deep",))
+    midnight = datetime(2026, 12, 15, 0, 0, tzinfo=UTC)
+
+    clock.now = midnight - timedelta(minutes=1)  # 어제 23:59
+    assert review(api, alice, ids[0], "GOOD").status_code == 201
+    clock.now = midnight  # 오늘 00:00
+    assert review(api, alice, ids[1], "GOOD").status_code == 201
+    clock.now = midnight + timedelta(hours=8)
+    assert review(api, bob, bob_word, "GOOD").status_code == 201
+
+    clock.now = midnight + timedelta(hours=9)
+    queue = today(api, alice)
+    assert (queue["done_today"], queue["daily_limit"], queue["limit_reached"]) == (1, 20, False)
+    assert [w["id"] for w in queue["items"]] == [ids[2]]
+    assert today(api, bob)["done_today"] == 1
+
+    # 어제 23:59에 본 시점에는 그 평가 하나만 어제(12-14)에 센다.
+    clock.now = midnight - timedelta(seconds=1)
+    assert today(api, alice)["done_today"] == 1
 
 
 @pytest.mark.parametrize(

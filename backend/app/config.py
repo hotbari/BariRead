@@ -92,7 +92,7 @@ class Settings(BaseSettings):
     # 하이라이트·메모: 선택 원문(selected_text)과 메모(note)의 최대 글자 수. 넘으면 413
     annotation_text_max_chars: int = Field(default=2000, gt=0)
     annotation_note_max_chars: int = Field(default=4000, gt=0)
-    # 오늘의 복습 한 번에 돌려주는 단어 수. user_preferences.daily_review_limit이 있으면 그 값.
+    # 오늘의 복습 UTC 하루 누적 한도(단어 수). user_preferences.daily_review_limit이 있으면 그 값.
     review_daily_limit: int = Field(default=20, gt=0)
     # 학습 통계: 자주 틀리는 단어(AGAIN 횟수 상위)로 돌려주는 최대 단어 수
     stats_missed_words_limit: int = Field(default=10, gt=0)

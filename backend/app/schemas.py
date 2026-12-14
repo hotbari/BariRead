@@ -551,11 +551,20 @@ class VocabularyPage(BaseModel):
 class ReviewQueue(BaseModel):
     """오늘의 복습: 복습 시각이 지난 본인 단어."""
 
-    items: list[VocabularyDetail] = Field(description="복습 시각이 오래된 순으로 최대 limit개")
-    total_due: int = Field(description="복습 시각이 지난 본인 단어 전체 수")
+    items: list[VocabularyDetail] = Field(
+        description="복습 시각이 오래된 순으로 최대 daily_limit - done_today개(0 미만이면 0)"
+    )
+    total_due: int = Field(description="복습 시각이 지난 본인 단어 전체 수(하루 한도와 무관)")
     limit: int = Field(
-        description="한 번에 돌려주는 최대 수. user_preferences.daily_review_limit, 없으면 "
-        "REVIEW_DAILY_LIMIT"
+        description="daily_limit과 같은 값. 하위 호환을 위해 남긴 필드로 daily_limit을 쓴다"
+    )
+    daily_limit: int = Field(
+        description="UTC 하루(00:00 ~ 다음 날 00:00) 누적 복습 한도. "
+        "user_preferences.daily_review_limit, 없으면 REVIEW_DAILY_LIMIT"
+    )
+    done_today: int = Field(description="오늘(UTC) 평가한 본인 복습 수")
+    limit_reached: bool = Field(
+        description="done_today가 daily_limit 이상이면 true(이때 items는 빈 목록)"
     )
 
 

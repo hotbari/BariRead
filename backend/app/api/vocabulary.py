@@ -237,12 +237,18 @@ def today_reviews(
     settings: Annotated[Settings, Depends(get_settings)],
     now: Annotated[datetime, Depends(get_now)],
 ) -> ReviewQueue:
-    """복습 시각(next_review_at)이 지난 본인 단어를 오래된 순으로 돌려준다(PRD 2.6)."""
+    """복습 시각(next_review_at)이 지난 본인 단어를 오래된 순으로 돌려준다(PRD 2.6).
+
+    하루 한도는 UTC 하루 누적이며 오늘 평가한 수만큼 줄어든다(backend/README.md "어휘와 복습").
+    """
     queue = reviews.due_words(session, user.id, now, settings.review_daily_limit)
     return ReviewQueue(
         items=[_detail(entry) for entry in queue.entries],
         total_due=queue.total_due,
         limit=queue.limit,
+        daily_limit=queue.limit,
+        done_today=queue.done_today,
+        limit_reached=queue.done_today >= queue.limit,
     )
 
 

@@ -62,7 +62,7 @@ Postgres에서 `upgrade head`를 실행하면 마이그레이션 `0002`가 이 �
 | `VOCABULARY_MAX_CHARS` | 아니오 | 단어 저장의 `contextual_meaning`·`dictionary_definition`·`etymology`·`note` 각각과 `related_words`·`example_sentences`(JSON으로 쓴 길이)의 최대 글자 수. 넘으면 `413`. 기본값 `4000`. 단어(`selected_text`)와 기본형(`lemma`)은 `AI_WORD_MAX_CHARS`를 따른다. |
 | `ANNOTATION_TEXT_MAX_CHARS` | 아니오 | 하이라이트·메모의 선택 원문(`selected_text`) 최대 글자 수(코드 포인트). 넘으면 `413`. 기본값 `2000`. |
 | `ANNOTATION_NOTE_MAX_CHARS` | 아니오 | 하이라이트·메모의 메모(`note`) 최대 글자 수(코드 포인트). 넘으면 `413`. 기본값 `4000`. |
-| `REVIEW_DAILY_LIMIT` | 아니오 | 오늘의 복습이 한 번에 돌려주는 단어 수. 사용자의 `user_preferences.daily_review_limit`이 있으면 그 값을 쓴다. 기본값 `20`. |
+| `REVIEW_DAILY_LIMIT` | 아니오 | 오늘의 복습 UTC 하루 누적 한도(단어 수, 아래 "어휘와 복습"). 사용자의 `user_preferences.daily_review_limit`이 있으면 그 값을 쓴다. 기본값 `20`. |
 | `STATS_MISSED_WORDS_LIMIT` | 아니오 | 학습 통계의 자주 틀리는 단어(`AGAIN` 횟수 상위)로 돌려주는 최대 단어 수. 기본값 `10`. |
 | `FULL_TRANSLATION_STALE_SECONDS` | 아니오 | 진행 기록이 이 시간(초) 넘게 없는 전체 번역 작업은 멈춘 것으로 보고 재요청을 받는다. 문단 하나의 최악 처리 시간(호출 자리 대기 60초 + `AI_TIMEOUT_SECONDS`의 네 배)보다 길게 둔다. 기본값 `300`. |
 
@@ -99,7 +99,7 @@ API 경로는 `/api/v1` 아래에 둔다.
 | PATCH | `/api/v1/vocabulary/{id}` | Bearer | `200` 단어와 문맥. JSON `{"note"}`(필수, `null`이면 지움), 사용자 메모만 바뀐다. `VOCABULARY_MAX_CHARS`를 넘으면 `413` |
 | DELETE | `/api/v1/vocabulary/{id}` | Bearer | `204`. 문맥·복습 기록도 함께 지운다 |
 | DELETE | `/api/v1/vocabulary/{id}/contexts/{context_id}` | Bearer | `204`. 문맥 하나만 지운다. 마지막 문맥이어도 지우며 단어는 남는다 |
-| GET | `/api/v1/reviews/today` | Bearer | `200 {"items": [...], "total_due": n, "limit": n}` 복습 시각이 지난 본인 단어(오래된 순) |
+| GET | `/api/v1/reviews/today` | Bearer | `200 {"items": [...], "total_due": n, "daily_limit": n, "done_today": n, "limit_reached": bool, "limit": n}` 복습 시각이 지난 본인 단어(오래된 순, UTC 하루 한도에서 오늘 평가한 수를 뺀 만큼) |
 | POST | `/api/v1/reviews` | Bearer | `201` 평가 기록과 바뀐 단어. JSON `{"vocabulary_id", "rating"}`(`AGAIN`·`HARD`·`GOOD`·`EASY`). 복습 시각 전이면 `409` |
 | POST | `/api/v1/annotations` | Bearer | `201` 주석. JSON `{"document_id", "segment_id", "selected_text", "start_offset", "end_offset", "color"?, "note"?}`(아래 "하이라이트·메모") |
 | GET | `/api/v1/annotations` | Bearer | `200 {"items": [...], "total": n}`. `document_id`가 있으면 그 문서의 주석(읽는 순서), 없으면 본인 전체(최근 저장순). `limit`(1~500, 기본 100)·`offset` |
@@ -498,8 +498,21 @@ PRD 2.5 어휘 저장, 2.6 어휘 복습. 코드는 `app/services/vocabulary.py`
   매번 `GOOD`이면 저장 다음 날 → 3일 → 7일 → 14일 → 30일 간격으로 복습하고, 30일 간격 복습을 `GOOD`
   이상으로 넘기면 숙달이다. 숙달 단어도 30일마다 다시 나오며 `AGAIN`이면 1단계·`LEARNING`으로 돌아간다.
   응답의 `review_step`은 0부터 센 단계 번호(0~4)다.
-- 오늘의 복습(`GET /reviews/today`): 복습 시각이 오래된 순으로 `user_preferences.daily_review_limit`(없으면
-  `REVIEW_DAILY_LIMIT`)개까지 문맥과 함께 돌려주고, `total_due`에 복습할 단어 전체 수를 준다.
+- 오늘의 복습(`GET /reviews/today`): 복습 시각이 오래된 순으로 문맥과 함께 돌려준다. 하루 한도
+  (`daily_limit`)는 `user_preferences.daily_review_limit`, 없으면 `REVIEW_DAILY_LIMIT`이며 **한 번 부를 때가
+  아니라 UTC 하루(00:00:00부터 다음 날 00:00:00 전까지) 누적**이다. `done_today`는 `reviewed_at`이 오늘(UTC)인
+  본인 평가 수이고, 목록은 `max(daily_limit - done_today, 0)`개까지다. 평가한 단어는 다음 복습 시각이
+  미래로 가서 목록에서 빠지므로 20개를 평가한 뒤 다시 불러도 새 20개가 나오지 않는다. 한도에 닿으면
+  (`done_today >= daily_limit`) 빈 목록과 `limit_reached: true`를 준다. 시간대와 상관없이 UTC로 나눈다(학습
+  통계의 주와 같다). 예를 들어 UTC 23:59의 평가는 그날에, 다음 날 00:00의 평가는 다음 날에 센다.
+  - `total_due`는 한도와 무관하게 복습 시각이 지난 본인 단어 전체 수다(한도에 닿아도 줄지 않는다).
+  - 평가 요청(`POST /reviews`)은 한도로 막지 않는다. 이미 화면에 받아 둔 카드를 평가하다 한도를 넘어도
+    `201`이며 그 평가도 `done_today`에 센다. `409`(복습 시각 전)·`404`는 그대로다.
+  - 한도 이후 더 복습하기(한도를 넘겨 목록을 더 받는 기능)는 아직 없다.
+  - `limit`은 `daily_limit`과 같은 값이다. 예전에는 "한 번에 돌려주는 최대 수"였으나 뜻이 하루 한도로
+    바뀌었고, 기존 클라이언트를 깨지 않으려고 남겼다. 새 코드는 `daily_limit`을 쓴다.
+  - 인덱스: `done_today`는 `ix_vocabulary_user_id_next_review_at`으로 본인 단어를 찾고
+    `ix_vocabulary_reviews_vocabulary_id_reviewed_at`으로 오늘 범위만 읽으므로 새 인덱스를 두지 않았다.
 - 동시·재전송 평가: 평가는 단어 행을 잠근 뒤 아직 복습 시각 전이면 `409`로 거절한다. 평가가 다음 복습
   시각을 미래로 옮기므로 같은 단어를 동시에 두 번 평가하거나 응답을 못 받고 다시 보내도 일정은 한 번만
   넘어간다.
@@ -734,7 +747,8 @@ SDK HTTP 계층(`httpx2`)을 `MockTransport`로 바꿔 요청 형태, 정상 응
 돌아오는지는 `tests/live_server.py`의 실제 서버로 확인한다.
 
 `test_vocabulary.py`는 실제 Postgres에서 단어 저장·문맥 축적(동시 저장 포함)·단어장 조회·삭제 정리,
-오늘의 복습·평가 기록(동시·재전송 평가 포함)·학습 상태 전이를 `get_now`로 시각을 고정해 검증한다.
+오늘의 복습(UTC 하루 한도, 자정 경계, 타인 평가 제외, 한도 이후 평가 허용)·평가 기록(동시·재전송 평가
+포함)·학습 상태 전이를 `get_now`로 시각을 고정해 검증한다.
 `test_spaced_repetition.py`는 DB 없이 위 "어휘와 복습"의 간격·평가 규칙을 검사한다.
 
 문서 처리 테스트는 외부 네트워크를 쓰지 않는다.
