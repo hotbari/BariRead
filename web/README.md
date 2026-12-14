@@ -2,7 +2,7 @@
 
 BariRead(AI 원서 독서·언어 학습 플랫폼)의 웹 프런트엔드. Next.js(App Router) · React · TypeScript · Tailwind CSS · shadcn/ui, 인증은 Supabase Auth. 제품 명세는 저장소 루트의 `PRD.md`를 따른다.
 
-현재 범위: 이메일 가입·로그인·로그아웃, 보호 경로 리다이렉트, 반응형 앱 셸, `/login` · 홈(`/`) 화면, 문서 등록·목록(`/documents`), 독서 화면(`/documents/[id]`: 웹 아티클 본문, PDF.js 원문 뷰어, 마지막 독서 위치 저장·복원, 선택 영역 단어·문장·문단 분석 패널, 문단별 전체 번역 토글), 분석 패널에서 단어 저장, 단어장(`/vocabulary`, `/vocabulary/[id]`), 복습(`/review`)과 홈의 오늘의 복습 수, 백엔드 호출용 API 클라이언트.
+현재 범위: 이메일 가입·로그인·로그아웃, 보호 경로 리다이렉트, 반응형 앱 셸, `/login` · 홈(`/`) 화면, 문서 등록·목록(`/documents`), 독서 화면(`/documents/[id]`: 웹 아티클 본문, PDF.js 원문 뷰어, 마지막 독서 위치 저장·복원, 선택 영역 단어·문장·문단 분석 패널, 문단별 전체 번역 토글), 분석 패널에서 단어 저장, 단어장(`/vocabulary`, `/vocabulary/[id]`: 단어 메모 수정, 문맥 하나 삭제), 복습(`/review`)과 홈의 오늘의 복습 수, 독서 화면의 하이라이트(색 4종)·메모와 문서별 메모 목록(`/documents/[id]/notes`), 백엔드 호출용 API 클라이언트.
 
 ## 실행
 
@@ -27,7 +27,7 @@ npm run dev                  # http://localhost:3000
 | `npm run dev` | 개발 서버 |
 | `npm run build` / `npm start` | 프로덕션 빌드 / 실행 |
 | `npm run lint` | ESLint |
-| `npm test` | Vitest 단위 테스트 (Supabase·백엔드 API는 모킹). 선택 변환·분류, API 오류 매핑, 요청 취소, 패널 상태, 전체 번역 폴링·토글, 단어 저장·단어장·복습 흐름을 다룬다. 독서 화면 컴포넌트 테스트는 `tests/reader-harness.tsx`의 하네스로 `ReaderView`가 내려 주는 props를 대신한다. |
+| `npm test` | Vitest 단위 테스트 (Supabase·백엔드 API는 모킹). 선택 변환·분류, API 오류 매핑, 요청 취소, 패널 상태, 전체 번역 폴링·토글, 단어 저장·단어장·복습 흐름, 하이라이트·메모(저장·색 변경·메모·삭제, 코드 포인트 ↔ UTF-16 위치 표시, 웹 본문·PDF 텍스트 레이어, 메모 목록과 위치 이동, `segment_id` null 항목), 단어 메모 수정·문맥 삭제를 다룬다. 주석 화면 테스트는 `tests/reader-harness.tsx`의 `*NotesHarness`(진짜 `useReaderNotes` + 편집 시트)와 `@/lib/api/annotations` 모킹을 쓴다. 독서 화면 컴포넌트 테스트는 `tests/reader-harness.tsx`의 하네스로 `ReaderView`가 내려 주는 props를 대신한다. |
 
 ## 구조
 
@@ -35,16 +35,19 @@ npm run dev                  # http://localhost:3000
 |---|---|
 | `proxy.ts` | 보호 경로 접근 제어. 비로그인이면 `/login`으로, 로그인 상태로 `/login`에 오면 `/`로 보낸다. (Next.js 16에서 `middleware`는 `proxy`로 이름이 바뀌었다.) |
 | `app/login` | 로그인·회원가입 화면 |
-| `app/(app)` | 앱 셸(PC 좌측 내비게이션 / 모바일 하단 탭)과 홈·문서 목록·독서 화면·단어장(목록·상세)·복습 |
+| `app/(app)` | 앱 셸(PC 좌측 내비게이션 / 모바일 하단 탭)과 홈·문서 목록·독서 화면(`documents/[id]`, 메모 목록에서 `?annotation=<id>`로 넘어오면 그 주석 위치로 연다)·문서별 메모 목록(`documents/[id]/notes`)·단어장(목록·상세)·복습 |
 | `components/documents` | 문서 등록 폼(PDF 업로드·URL 입력), 목록, 행(제목 수정·삭제 확인) |
-| `components/reader` | 독서 화면: `ReaderView`(문서 상태별 분기, 세그먼트·분석·전체 번역 상태를 한곳에서 쥐고 아래로 내려 준다), `WebReader`(세그먼트 본문), `PdfReader`(PDF.js 캔버스+텍스트 레이어, 페이지 아래 문단 번역 목록), `SelectionActions`(선택 아래 액션 바), `AnalysisPanel`·`analysis-results`(PC 우측 패널 / 모바일 하단 시트와 단어·문장·번역 결과), `TranslationToolbar`·`SegmentTranslation`(전체 번역 버튼·진행 안내·문단별 번역), 빈 상태, 하단 진행률 |
-| `components/vocabulary` | 단어장 목록(검색·상태 필터·더 보기), 단어 상세(삭제 확인), 상세·복습 카드가 같이 쓰는 `word-details` |
+| `components/reader` | 독서 화면: `ReaderView`(문서 상태별 분기, 세그먼트·분석·전체 번역 상태를 한곳에서 쥐고 아래로 내려 준다), `WebReader`(세그먼트 본문), `PdfReader`(PDF.js 캔버스+텍스트 레이어, 페이지 아래 문단 번역 목록), `SelectionActions`(선택 아래 액션 바: 분석·번역, 색 4종 하이라이트, 메모), `AnnotationSheet`(메모 쓰기·칠한 부분을 눌러 연 주석의 수정·삭제. 분석 패널과 같은 자리를 쓰며 한 번에 하나만 보인다), `HighlightedText`(저장된 주석을 `<mark>`로 칠함), `AnalysisPanel`·`analysis-results`(PC 우측 패널 / 모바일 하단 시트와 단어·문장·번역 결과), `TranslationToolbar`·`SegmentTranslation`(전체 번역 버튼·진행 안내·문단별 번역), 빈 상태, 하단 진행률 |
+| `components/annotations` | 하이라이트·메모 한 건 카드(`AnnotationCard`: 색 이름·선택 원문·메모, 수정·삭제 확인)와 색 4종 라디오(`ColorPicker`). 독서 화면 편집 시트와 메모 목록이 같이 쓴다. |
+| `components/notes` | 문서별 메모 목록(`NotesView`): 읽는 순서, 항목별 위치 이동 링크, `segment_id`가 null인 항목은 "원문 위치를 찾을 수 없음", 빈 상태 |
+| `components/vocabulary` | 단어장 목록(검색·상태 필터·더 보기), 단어 상세(삭제 확인, 메모 수정, 문맥 하나 삭제), 상세·복습 카드가 같이 쓰는 `word-details` |
 | `components/review`, `components/home` | 복습 카드 화면, 홈의 오늘의 복습 카드 |
-| `hooks/` | `useVisiblePolling`(처리 중일 때만 주기 갱신, 탭이 숨겨지면 중지), `useReadingProgress`(독서 세션 1회 생성, 위치 디바운스 저장·복원), `useSegments`(세그먼트 500개씩 끝까지 읽기·무음 재읽기), `useTextSelection`(`selectionchange`로 선택 감지), `useAnalysis`(요청 취소·오래된 응답 무시·진행 중 중복 무시), `useFullTranslation`(상태 읽기·3초 폴링·보이기/숨기기), `useAiUsage`, `useIsPast`, `useSaveWord`(분석 결과 하나의 저장·저장 취소 상태, 결과가 바뀌면 진행 중 요청 취소), `useReviewSession`(오늘의 복습을 한 장씩 넘김, 평가 요청 중 중복 평가 차단), `useDocumentTitles` |
+| `hooks/` | `useVisiblePolling`(처리 중일 때만 주기 갱신, 탭이 숨겨지면 중지), `useReadingProgress`(독서 세션 1회 생성, 위치 디바운스 저장·복원), `useSegments`(세그먼트 500개씩 끝까지 읽기·무음 재읽기), `useTextSelection`(`selectionchange`로 선택 감지), `useAnalysis`(요청 취소·오래된 응답 무시·진행 중 중복 무시), `useFullTranslation`(상태 읽기·3초 폴링·보이기/숨기기), `useAiUsage`, `useIsPast`, `useSaveWord`(분석 결과 하나의 저장·저장 취소 상태, 결과가 바뀌면 진행 중 요청 취소), `useReviewSession`(오늘의 복습을 한 장씩 넘김, 평가 요청 중 중복 평가 차단), `useDocumentTitles`, `useAnnotations`(문서의 하이라이트·메모를 500개씩 끝까지 읽고 만들기·고치기·지우기를 목록에 반영), `useReaderNotes`(독서 화면의 주석·편집 시트 상태와 메모 목록에서 넘어온 이동 대상), `useMarkActivation`(칠한 부분 클릭·Enter로 편집 시트 열기) |
 | `lib/pdfjs.ts` | `pdfjs-dist`를 브라우저에서만 동적으로 불러오고 worker를 번들러가 내보내는 파일 URL로 지정 |
 | `lib/reading-scroll.ts` | 스크롤 위치 ↔ (세그먼트 인덱스, 세그먼트 내 비율) 변환 |
 | `lib/document-display.ts` | 상태·종류 라벨, 등록 오류 문구 |
-| `lib/text-offsets.ts` | UTF-16 인덱스 → 코드 포인트 인덱스 변환. 서버 오프셋은 파이썬 코드 포인트 기준이므로 서버로 보내는 오프셋은 모두 여기서 바꾼다. |
+| `lib/text-offsets.ts` | UTF-16 ↔ 코드 포인트 인덱스 변환(`toCodePointIndex`, 역은 `toUtf16Index`). 서버 오프셋은 파이썬 코드 포인트 기준이므로 서버로 보내는 오프셋은 모두 여기서 바꾸고, 받은 오프셋으로 칠할 때는 역변환한다. |
+| `lib/highlight-ranges.ts`, `lib/highlight-dom.ts`, `lib/annotation-display.ts` | 주석 → 세그먼트 글의 UTF-16 구간(위치의 글이 선택 원문과 다르면 칠하지 않음)과 겹침을 허용한 조각 나누기, PDF 텍스트 레이어에서 선택 원문을 공백 무시로 찾아 `<mark>`를 씌우는 DOM 처리, 색 이름·견본 |
 | `lib/selection.ts`, `lib/selection-dom.ts` | 선택 분류(단어·문장·문단), 앞뒤 공백 제거와 오프셋 계산, 웹 본문·PDF 텍스트 레이어의 `Range` → (세그먼트, 오프셋) 변환 |
 | `lib/format-time.ts` | 한도 초기화 같은 시각의 한국어 표기 |
 | `components/auth` | 로그인 폼, 로그아웃 버튼 |
@@ -55,7 +58,8 @@ npm run dev                  # http://localhost:3000
 | `lib/api/reading.ts` | 독서 세션 생성·갱신, `reading-position` 조회, `last_position` JSON 형식 |
 | `lib/api/ai.ts` | 단어·문장 분석, `GET /ai/usage`, AI 오류 클래스. `ApiError.retryAfter`는 `Retry-After`(초). 코드별로 `AiRefusedError`(422)·`AiInvalidResponseError`·`AiProviderError`(502)·`AiUnavailableError`·`AiBusyError`(503)·`AiTimeoutError`(504)·`AiDailyLimitError`(429, `resetsAt` 보존)와 선택 오류 `SelectionNotFoundError`(404)·`DocumentNotReadyError`(409)·`SelectionTooLongError`(413)·`SelectionMismatchError`(422)로 나누고 `message`는 한국어 문구다. `describeAiError`가 화면용 문구·재시도 가능 여부를 만든다. |
 | `lib/api/translations.ts` | 선택 영역 번역(`POST /translations`), 번역 목록, 전체 번역 요청(`POST /translations/full`, 202)·진행 상태 |
-| `lib/api/vocabulary.ts` | `POST /vocabulary`(`saveWord`: 분석 요청에 쓴 선택과 분석 결과 필드를 그대로 보낸다. 문맥 문장은 서버가 만든다), 목록(`status`·`q`·`limit`·`offset`)·상세·삭제. 저장의 404·409·413·422는 `VocabularyNotFoundError`·`SaveConflictError`·`SaveTooLongError`·`SaveInvalidError`로 구분하고 `describeSaveError`가 화면 문구와 재시도 가능 여부를 만든다. |
+| `lib/api/vocabulary.ts` | `POST /vocabulary`(`saveWord`: 분석 요청에 쓴 선택과 분석 결과 필드를 그대로 보낸다. 문맥 문장은 서버가 만든다), 목록(`status`·`q`·`limit`·`offset`)·상세·삭제, 단어 메모 수정(`updateVocabularyNote`, null이면 지움)·문맥 하나 삭제(`deleteVocabularyContext`). 저장의 404·409·413·422는 `VocabularyNotFoundError`·`SaveConflictError`·`SaveTooLongError`·`SaveInvalidError`로 구분하고 `describeSaveError`가 화면 문구와 재시도 가능 여부를 만든다. |
+| `lib/api/annotations.ts` | `POST /annotations`(색 생략 시 서버가 YELLOW)·`GET /annotations?document_id=`(500개씩 끝까지)·`PATCH`(보낸 필드만)·`DELETE`. 404·413·422는 `AnnotationNotFoundError`·`AnnotationTooLongError`·`AnnotationInvalidError`로 구분하고 `describeAnnotationError`가 화면 문구를 만든다(네트워크 오류는 연결 문구). 오프셋은 코드 포인트 기준이고 `segment_id`는 문서 재처리 후 null일 수 있다. |
 | `lib/api/reviews.ts` | `GET /reviews/today`, `POST /reviews`(`AGAIN`·`HARD`·`GOOD`·`EASY`). 409는 `ReviewNotDueError`(이미 복습한 카드), 404는 `ReviewWordMissingError`. |
 | `lib/vocabulary-display.ts` | 학습 상태 라벨 |
 | `tests/` | Vitest + Testing Library |

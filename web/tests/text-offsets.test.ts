@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { codePointLength, snapToCodePointBoundary, toCodePointIndex } from "@/lib/text-offsets";
+import { codePointLength, snapToCodePointBoundary, toCodePointIndex, toUtf16Index } from "@/lib/text-offsets";
 
 describe("toCodePointIndex", () => {
   it("BMP 글자만 있으면 UTF-16 인덱스와 같다", () => {
@@ -52,5 +52,28 @@ describe("codePointLength", () => {
   it("파이썬 len과 같은 길이를 돌려준다", () => {
     expect(codePointLength("a😀b")).toBe(3);
     expect(codePointLength("")).toBe(0);
+  });
+});
+
+describe("toUtf16Index", () => {
+  it("BMP 글자만 있으면 같은 값이다", () => {
+    expect(toUtf16Index("hello 세계", 7)).toBe(7);
+  });
+
+  it("서로게이트 쌍은 코드 포인트 1칸이 UTF-16 2칸이다", () => {
+    const text = "a😀b"; // 코드 포인트: a(0) 😀(1) b(2)
+    expect(toUtf16Index(text, 1)).toBe(1);
+    expect(toUtf16Index(text, 2)).toBe(3);
+    expect(toUtf16Index(text, 3)).toBe(4);
+  });
+
+  it("toCodePointIndex의 역이다: 𠮷😀😀 뒤의 word는 파이썬 인덱스 4가 UTF-16 7이다", () => {
+    const text = "𠮷😀😀 word";
+    expect(toUtf16Index(text, 4)).toBe(7);
+    expect(toCodePointIndex(text, toUtf16Index(text, 4))).toBe(4);
+  });
+
+  it("글 길이를 넘는 값은 글 끝으로 본다", () => {
+    expect(toUtf16Index("a😀", 99)).toBe(3);
   });
 });

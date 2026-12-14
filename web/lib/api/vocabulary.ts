@@ -129,6 +129,20 @@ export function deleteVocabulary(id: string): Promise<void> {
   return apiFetch<void>(`/vocabulary/${id}`, { method: "DELETE" });
 }
 
+/** 단어의 메모만 바꾼다. null이면 메모를 지운다. */
+export function updateVocabularyNote(id: string, note: string | null): Promise<VocabularyDetail> {
+  return apiFetch<VocabularyDetail>(`/vocabulary/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ note }),
+  });
+}
+
+/** 문맥 하나를 지운다. 마지막 문맥이어도 단어는 남는다. */
+export function deleteVocabularyContext(id: string, contextId: string): Promise<void> {
+  return apiFetch<void>(`/vocabulary/${id}/contexts/${contextId}`, { method: "DELETE" });
+}
+
 // --- 오류 -------------------------------------------------------------------------------
 
 /** 404: 문서·문단이 없거나 본인 것이 아님(저장), 또는 이미 삭제된 단어(상세·삭제) */
@@ -193,8 +207,9 @@ export function describeSaveError(error: unknown): SaveErrorView {
   return { message: "단어를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.", retryable: true };
 }
 
-/** 단어장 목록·상세·삭제 실패 문구. 404는 이미 지운 단어다. */
+/** 단어장 목록·상세·삭제·메모 수정 실패 문구. 404는 이미 지운 단어, 413은 상한을 넘은 메모다. */
 export function describeVocabularyError(error: unknown): string {
   if (error instanceof ApiError && error.status === 404) return "이미 삭제되었거나 찾을 수 없는 단어입니다.";
+  if (error instanceof ApiError && error.status === 413) return "메모가 너무 깁니다. 더 짧게 줄여 주세요.";
   return "요청을 처리하지 못했습니다. 잠시 뒤 다시 시도해 주세요.";
 }

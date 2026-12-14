@@ -12,10 +12,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { AnalysisController } from "@/hooks/use-analysis";
 import type { FullTranslationController } from "@/hooks/use-full-translation";
+import { useMarkActivation } from "@/hooks/use-mark-activation";
+import type { ReaderNotes } from "@/hooks/use-reader-notes";
 import type { ReadingProgress } from "@/hooks/use-reading-progress";
 import type { SegmentsState } from "@/hooks/use-segments";
 import { useTextSelection } from "@/hooks/use-text-selection";
 import { fetchDocumentFile, type DocumentRead } from "@/lib/api/documents";
+import { paintLayerHighlights, type LayerHighlight } from "@/lib/highlight-dom";
+import { annotationRange, pageRatio } from "@/lib/highlight-ranges";
 import { loadPdfjs } from "@/lib/pdfjs";
 import { resolvePdfSelection } from "@/lib/selection-dom";
 
@@ -31,14 +35,16 @@ interface PdfReaderProps {
   segments: SegmentsState;
   analysis: AnalysisController;
   translation: FullTranslationController;
+  notes: ReaderNotes;
 }
 
 /**
  * PDF 원본(`/file`)을 PDF.js로 한 페이지씩 그린다. 캔버스 위에 텍스트 레이어를 얹어 글자를 선택할 수 있다.
- * 위치는 페이지 번호로 저장·복원한다. 선택한 글은 그 페이지의 세그먼트에서 찾아 분석 패널로 보내고,
- * 문단 번역은 페이지 아래의 문단 목록에 보여 준다(PDF는 캔버스라 문단 사이에 끼울 수 없다).
+ * 위치는 페이지 번호로 저장·복원한다. 선택한 글은 그 페이지의 세그먼트에서 찾아 분석 패널로 보내거나 하이라이트·메모로 저장하고,
+ * 저장한 주석은 텍스트 레이어에서 선택 원문을 찾아 칠한다. 문단 번역은 페이지 아래의 문단 목록에 보여 준다(PDF는 캔버스라 문단 사이에 끼울 수 없다).
+ * 메모 목록에서 넘어왔으면 저장된 페이지 대신 그 주석이 있는 페이지에서 시작한다.
  */
-export function PdfReader({ document: doc, progress, segments, analysis, translation }: PdfReaderProps) {
+export function PdfReader({ document: doc, progress, segments, analysis, translation, notes }: PdfReaderProps) {
   const [state, setState] = useState<LoadState>({ phase: "loading" });
   const [page, setPage] = useState<number | null>(null);
   const [width, setWidth] = useState(0);
@@ -46,6 +52,13 @@ export function PdfReader({ document: doc, progress, segments, analysis, transla
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textRef = useRef<HTMLDivElement>(null);
   const [pageSize, setPageSize] = useState<{ width: number; height: number; scale: number } | null>(null);
+  // 텍스트 레이어를 새로 그릴 때마다 올려, 그 위에 주석을 다시 칠하게 한다. 페이지를 옮긴 직후 옛 레이어에는 칠하지 않도록 그린 페이지를 함께 둔다.
+  const [layerRendered, setLayerRendered] = useState<{ page: number; version: number } | null>(null);
+  const scrolledToRef = useRef<string | null>(null);
+  const markActivation = useMarkActivation(notes);
+  const { focus } = notes;
+  const focusId = focus.state === "found" ? focus.annotationId : null;
+  const focusPage = focus.state === "found" ? focus.pageNumber : null;
   const pageSegments = useMemo(
     () => segments.segments.filter((segment) => segment.page_number === page),
     [segments.segments, page],
@@ -53,6 +66,23 @@ export function PdfReader({ document: doc, progress, segments, analysis, transla
   const { selection, dismiss } = useTextSelection((range, current) =>
     textRef.current ? resolvePdfSelection(range, current.toString(), textRef.current, pageSegments) : null,
   );
+  const highlights = useMemo<LayerHighlight[]>(() => {
+    const byId = new Map(pageSegments.map((segment) => [segment.id, segment]));
+    return notes.annotations.items.flatMap((annotation) => {
+      const segment = annotation.segment_id ? byId.get(annotation.segment_id) : undefined;
+      const range = segment && annotationRange(annotation, segment.original_text);
+      if (!segment || !range || !annotation.selected_text) return [];
+      return [
+        {
+          id: annotation.id,
+          color: range.color,
+          hasNote: range.hasNote,
+          text: annotation.selected_text,
+          ratio: pageRatio(pageSegments, segment.id, range.start),
+        },
+      ];
+    });
+  }, [notes.annotations.items, pageSegments]);
 
   useEffect(() => {
     let cancelled = false;
@@ -78,12 +108,21 @@ export function PdfReader({ document: doc, progress, segments, analysis, transla
   const numPages = pdf?.numPages ?? 0;
 
   // 저장된 페이지가 읽혀 오면 그 페이지에서 시작한다(문서보다 큰 값이면 마지막 페이지).
+  // 메모 목록에서 주석으로 넘어왔으면 그 주석이 있는 페이지에서 시작한다(주석을 읽어 올 때까지 기다린다).
   useEffect(() => {
-    if (!pdf || !progress.loaded || page !== null) return;
+    if (!pdf || !progress.loaded || page !== null || focus.state === "pending") return;
     const saved = progress.initial?.type === "pdf" ? progress.initial.page : 1;
+    const start = focus.state === "found" && focus.pageNumber ? focus.pageNumber : saved;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 문서와 저장된 위치가 모두 준비된 시점에 한 번 정한다
-    setPage(Math.min(Math.max(saved, 1), pdf.numPages));
-  }, [pdf, progress.loaded, progress.initial, page]);
+    setPage(Math.min(Math.max(start, 1), pdf.numPages));
+  }, [pdf, progress.loaded, progress.initial, page, focus]);
+
+  // 같은 독서 화면이 캐시되어 다시 쓰일 때 다른 주석(다른 페이지)으로 넘어오면 그 페이지로 옮긴다.
+  useEffect(() => {
+    if (!pdf || !focusPage) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 메모 목록이 가리킨 페이지로 이동한다
+    setPage(Math.min(Math.max(focusPage, 1), pdf.numPages));
+  }, [pdf, focusPage, focusId]);
 
   const showing = pdf !== null && page !== null;
   useEffect(() => {
@@ -134,6 +173,7 @@ export function PdfReader({ document: doc, progress, segments, analysis, transla
         });
         textLayer = layer;
         await Promise.all([renderTask.promise, layer.render()]);
+        if (!cancelled) setLayerRendered((prev) => ({ page, version: (prev?.version ?? 0) + 1 }));
       } catch {
         // 취소된 렌더링이거나 한 페이지를 그리지 못한 경우: 다른 페이지로 이동해도 읽을 수 있다.
       }
@@ -145,6 +185,29 @@ export function PdfReader({ document: doc, progress, segments, analysis, transla
       textLayer?.cancel();
     };
   }, [pdf, page, width]);
+
+  // 그려진 텍스트 레이어 위에 이 페이지의 주석을 칠한다.
+  useEffect(() => {
+    const layer = textRef.current;
+    if (!layer || layerRendered?.page !== page) return;
+    paintLayerHighlights(layer, highlights);
+    if (focusId) {
+      for (const mark of layer.querySelectorAll<HTMLElement>(`mark[data-annotation-ids~="${focusId}"]`)) mark.dataset.focused = "true";
+    }
+  }, [layerRendered, page, highlights, focusId]);
+
+  // 메모 목록에서 넘어온 주석으로 한 번 스크롤한다. 가야 할 주석이 바뀌거나 화면이 다시 보일 때(정리 함수가 돌 때) 다시 이동한다.
+  useEffect(() => () => void (scrolledToRef.current = null), [focusId]);
+  useEffect(() => {
+    const layer = textRef.current;
+    if (!layer || !focusId || layerRendered?.page !== page || scrolledToRef.current === focusId) return;
+    const mark = layer.querySelector<HTMLElement>(`mark[data-annotation-ids~="${focusId}"]`);
+    if (!mark) return;
+    scrolledToRef.current = focusId;
+    mark.scrollIntoView?.({ block: "center" });
+    // 라우터가 화면을 전환한 직후 스크롤을 맨 위로 되돌리는 경우가 있어 한 프레임 뒤에 한 번 더 맞춘다.
+    requestAnimationFrame(() => mark.isConnected && mark.scrollIntoView?.({ block: "center" }));
+  }, [layerRendered, page, focusId, highlights]);
 
   if (state.phase === "error") {
     return (
@@ -183,18 +246,10 @@ export function PdfReader({ document: doc, progress, segments, analysis, transla
           }}
         >
           <canvas ref={canvasRef} className="block size-full" style={{ width: "100%", height: "100%" }} />
-          <div ref={textRef} className="textLayer" />
+          <div ref={textRef} className="textLayer" {...markActivation} />
         </div>
       </div>
-      {selection && (
-        <SelectionActions
-          selection={selection}
-          onAction={(kind) => {
-            analysis.run({ kind, selection });
-            dismiss();
-          }}
-        />
-      )}
+      {selection && <SelectionActions selection={selection} analysis={analysis} notes={notes} dismiss={dismiss} />}
       {pageSegments.length > 0 && (translation.showAll || pageSegments.some((segment) => segment.translation)) && (
         <section aria-label="이 페이지의 문단 번역" className="mt-4 flex flex-col gap-4 pb-8">
           <h2 className="text-sm font-semibold">이 페이지의 문단 번역</h2>

@@ -128,3 +128,49 @@
     @apply font-sans;
   }
 }
+/* 하이라이트·메모: 본문의 칠한 부분. 색만으로 구분하지 않도록 색마다 밑줄 모양을 다르게 하고, 메모가 있으면 끝에 표시를 붙인다. */
+@layer components {
+  mark[data-annotation-ids] {
+    color: inherit;
+    cursor: pointer;
+    border-radius: 2px;
+    text-decoration-line: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
+    outline-offset: 1px;
+  }
+  mark[data-annotation-color="YELLOW"] {
+    background-color: oklch(0.93 0.16 100 / 0.55);
+    text-decoration-style: solid;
+    text-decoration-color: oklch(0.7 0.15 90);
+  }
+  mark[data-annotation-color="GREEN"] {
+    background-color: oklch(0.88 0.15 150 / 0.5);
+    text-decoration-style: dashed;
+    text-decoration-color: oklch(0.55 0.15 150);
+  }
+  mark[data-annotation-color="BLUE"] {
+    background-color: oklch(0.85 0.1 240 / 0.5);
+    text-decoration-style: dotted;
+    text-decoration-color: oklch(0.5 0.16 250);
+  }
+  mark[data-annotation-color="PINK"] {
+    background-color: oklch(0.86 0.12 350 / 0.5);
+    text-decoration-style: wavy;
+    text-decoration-color: oklch(0.6 0.2 350);
+  }
+  mark[data-note-end="true"]::after {
+    content: "✎";
+    font-size: 0.7em;
+    vertical-align: super;
+    text-decoration: none;
+    margin-inline-start: 1px;
+  }
+  mark[data-focused="true"] {
+    outline: 2px solid var(--ring);
+  }
+  /* PDF 텍스트 레이어의 글자는 투명이다. 칠한 부분이 캔버스의 글자와 겹쳐 보이지 않게 한다. */
+  .textLayer mark[data-annotation-ids] {
+    color: transparent;
+  }
+}
