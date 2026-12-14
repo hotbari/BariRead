@@ -1,6 +1,6 @@
 "use client";
 
-import { BookMarked, FileText, House, RotateCw } from "lucide-react";
+import { BookMarked, ChartColumn, FileText, House, RotateCw } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -12,6 +12,7 @@ const NAV_ITEMS = [
   { href: "/documents", label: "문서", icon: FileText },
   { href: "/vocabulary", label: "단어장", icon: BookMarked },
   { href: "/review", label: "복습", icon: RotateCw },
+  { href: "/stats", label: "학습 통계", icon: ChartColumn },
 ];
 
 function useIsActive() {

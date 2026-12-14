@@ -1,3 +1,4 @@
+import { StatsSummaryCard } from "@/components/home/stats-summary-card";
 import { TodayReviewCard } from "@/components/home/today-review-card";
 
 export default function HomePage() {
@@ -10,6 +11,7 @@ export default function HomePage() {
           <p className="mt-2 text-sm text-muted-foreground">아직 읽은 문서가 없습니다.</p>
         </section>
         <TodayReviewCard />
+        <StatsSummaryCard />
       </div>
     </div>
   );

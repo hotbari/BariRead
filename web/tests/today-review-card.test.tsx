@@ -8,6 +8,9 @@ vi.mock("@/lib/api/reviews", async (importOriginal) => ({
   getTodayReviews,
 }));
 
+// 홈의 다른 카드(학습 통계)는 이 파일의 대상이 아니므로 오류가 섞이지 않게 비워 둔다.
+vi.mock("@/components/home/stats-summary-card", () => ({ StatsSummaryCard: () => null }));
+
 import HomePage from "@/app/(app)/page";
 
 beforeEach(() => getTodayReviews.mockReset());

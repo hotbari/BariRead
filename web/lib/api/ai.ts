@@ -48,6 +48,21 @@ export interface SentenceAnalysis {
   model: string;
 }
 
+/** 저장한 단어와 그 문맥을 참고해 AI가 만든 새 예문 */
+export interface PersonalizedExamples {
+  vocabulary_id: string;
+  /** 저장한 단어(표면형) */
+  term: string;
+  lemma: string;
+  examples: { sentence: string; translation: string }[];
+  /** 참고한 저장 문맥 수(최근 것부터 최대 3개, 없으면 0) */
+  contexts_used: number;
+  /** 항상 true */
+  ai_generated: boolean;
+  cached: boolean;
+  model: string;
+}
+
 export interface AiUsage {
   day: string;
   request_count: number;
@@ -82,6 +97,20 @@ export function analyzeWord(request: SelectionRequest, options?: RequestOptions)
 
 export function analyzeSentence(request: SelectionRequest, options?: RequestOptions): Promise<SentenceAnalysis> {
   return postAiJson<SentenceAnalysis>("/ai/sentence-analysis", request, options);
+}
+
+/** 본인이 저장한 단어(`vocabularyId`)로 예문을 만든다. 없거나 남의 단어면 `PersonalizedWordNotFoundError`. */
+export function createPersonalizedExamples(vocabularyId: string, options?: RequestOptions): Promise<PersonalizedExamples> {
+  return postAiJson<PersonalizedExamples>("/ai/personalized-examples", { vocabulary_id: vocabularyId }, options).catch(
+    (error: unknown) => {
+      if (error instanceof SelectionNotFoundError) throw new PersonalizedWordNotFoundError(error.body);
+      // 기존 거부 문구는 "선택 영역"을 가리키므로 단어 예문에 맞게 바꾼다.
+      if (error instanceof AiRefusedError) {
+        throw new AiError(422, "AI_REFUSED", "AI가 이 단어의 예문 생성을 거부했습니다.", error.retryable, error.body);
+      }
+      throw error;
+    },
+  );
 }
 
 export function getAiUsage(): Promise<AiUsage> {
@@ -180,6 +209,14 @@ export class SelectionNotFoundError extends ApiError {
   constructor(body: unknown) {
     super(404, "문서나 선택한 문단을 찾을 수 없습니다. 화면을 새로 고쳐 주세요.", body);
     this.name = "SelectionNotFoundError";
+  }
+}
+
+/** 404: 저장한 단어가 없거나 본인 것이 아님(그 사이 삭제됨 포함) */
+export class PersonalizedWordNotFoundError extends ApiError {
+  constructor(body: unknown) {
+    super(404, "저장한 단어를 찾을 수 없습니다. 이미 삭제되었을 수 있습니다.", body);
+    this.name = "PersonalizedWordNotFoundError";
   }
 }
 
