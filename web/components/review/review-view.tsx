@@ -68,6 +68,21 @@ function Back({ word, documentTitles }: { word: VocabularyDetail; documentTitles
   );
 }
 
+/** 오늘 목표를 채운 화면. 시작할 때 이미 한도에 닿았거나 세션 중 마지막 카드로 닿았을 때 같이 쓴다. */
+function GoalReached({ done, goal, remaining }: { done: number; goal: number; remaining: number }) {
+  return (
+    <div className="mt-6 flex flex-col items-center gap-3 rounded-xl border px-6 py-12 text-center">
+      <CircleCheck aria-hidden className="size-8" />
+      <h2 className="text-base font-semibold">오늘 목표를 마쳤습니다</h2>
+      <p className="text-sm font-medium">
+        오늘 {done} / {goal}
+      </p>
+      <p className="text-sm text-muted-foreground">{remaining > 0 ? `기한이 지난 단어 ${remaining}개가 남아 있습니다.` : "기한이 지난 단어가 더 없습니다."}</p>
+      <LinkToVocabulary />
+    </div>
+  );
+}
+
 export function ReviewView() {
   const { state, reveal, rate, reload } = useReviewSession();
   const documentTitles = useDocumentTitles();
@@ -108,6 +123,12 @@ export function ReviewView() {
 
   const { queue, index } = state;
   const total = queue.items.length;
+  // 서버가 센 오늘 평가 수에 이 세션에서 저장한 수를 더한다(다음 로드에서 서버 값으로 맞춘다).
+  const done = queue.done_today + state.reviewed;
+  const remaining = Math.max(queue.total_due - total, 0);
+  if (queue.limit_reached) {
+    return <GoalReached done={queue.done_today} goal={queue.daily_limit} remaining={queue.total_due} />;
+  }
   if (total === 0) {
     return (
       <div className="mt-6 flex flex-col items-center gap-3 rounded-xl border border-dashed px-6 py-12 text-center">
@@ -119,21 +140,14 @@ export function ReviewView() {
     );
   }
   if (index >= total) {
-    const remaining = queue.total_due - total;
+    if (done >= queue.daily_limit) return <GoalReached done={done} goal={queue.daily_limit} remaining={remaining} />;
     return (
       <div className="mt-6 flex flex-col items-center gap-3 rounded-xl border px-6 py-12 text-center">
         <CircleCheck aria-hidden className="size-8" />
         <h2 className="text-base font-semibold">오늘의 복습을 마쳤습니다</h2>
         <p className="text-sm text-muted-foreground">단어 {state.reviewed}개의 복습 결과를 저장했습니다.</p>
         {state.notice && <p className="text-sm text-muted-foreground">{state.notice}</p>}
-        <div className="flex flex-wrap justify-center gap-2">
-          {remaining > 0 && (
-            <Button type="button" className="h-11 px-4" onClick={reload}>
-              남은 단어 {remaining}개 이어서 복습
-            </Button>
-          )}
-          <LinkToVocabulary />
-        </div>
+        <LinkToVocabulary />
       </div>
     );
   }
@@ -142,14 +156,11 @@ export function ReviewView() {
   return (
     <section aria-label="복습 카드" className="mt-6 flex max-w-2xl flex-col gap-4">
       <div className="flex flex-col gap-1.5">
-        <div className="flex items-baseline justify-between gap-2 text-sm">
-          <p aria-live="polite" className="font-medium">
-            {index + 1} / {total}
-          </p>
-          {queue.total_due > total && <p className="text-muted-foreground">오늘 복습할 단어 {queue.total_due}개 중 {total}개</p>}
-        </div>
-        <div role="progressbar" aria-label="복습 진행" aria-valuemin={0} aria-valuemax={total} aria-valuenow={index} className="h-1.5 overflow-hidden rounded-full bg-muted">
-          <div className="h-full bg-primary" style={{ width: `${(index / total) * 100}%` }} />
+        <p aria-live="polite" className="text-sm font-medium">
+          오늘 {done} / {queue.daily_limit}
+        </p>
+        <div role="progressbar" aria-label="복습 진행" aria-valuemin={0} aria-valuemax={queue.daily_limit} aria-valuenow={done} className="h-1.5 overflow-hidden rounded-full bg-muted">
+          <div className="h-full bg-primary" style={{ width: `${Math.min((done / queue.daily_limit) * 100, 100)}%` }} />
         </div>
       </div>
       {state.notice && (
