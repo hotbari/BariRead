@@ -58,7 +58,7 @@ ORDER BY user_id, normalized_lemma;
 ## 4. PyMuPDF(AGPL)와 앱 스토어
 
 - PDF 본문 추출에 쓰는 PyMuPDF는 AGPL-3.0 또는 Artifex 상용 라이선스의 이중 라이선스다(`docs/licenses.md`). 상용 라이선스를 쓰지 않으므로 이 저장소를 AGPL-3.0으로 공개한다(`README.md`).
-- [ ] 서비스 화면에서 소스 저장소(<https://github.com/hotbari/BariRead>)로 연결되는 링크를 제공한다. **현재 `web/` 소스에는 이 링크가 없다**(`git grep`으로 저장소 주소·`hotbari`·AGPL·소스 안내 문구를 찾았으나 `web/`에서 나온 것이 없었다). 이 노드는 `web/` 코드를 바꾸지 않으므로 별도 작업이 필요하다.
+- [x] 서비스 화면에서 소스 저장소(<https://github.com/hotbari/BariRead>)로 연결되는 링크를 제공한다. 로그인 화면과 로그인 후 모든 화면 하단의 "소스 코드 (AGPL-3.0)" 링크로 반영했다(`web/components/layout/source-link.tsx`). 배포 시 저장소 주소가 바뀌면 `SOURCE_REPOSITORY_URL`을 고친다.
 - [ ] 서비스를 수정해 운영할 때 수정한 소스를 사용자에게 제공하는 방법(예: 수정본을 같은 저장소 또는 포크로 공개하고 화면에서 링크)을 정해 둔다.
 - [ ] **앱 스토어 약관 확인(검증하지 못함)**: 앱을 App Store·Google Play 같은 스토어로 배포할 경우, 스토어 약관과 AGPL-3.0 배포 조건이 양립하는지 이 조사에서는 확인하지 못했다. 초기 지원 플랫폼은 PC Web·Mobile Web·PWA다(`PRD.md`). 스토어용 앱을 만들기로 하면 각 스토어 약관 원문과 함께 전문가에게 확인한다.
 - [ ] PyMuPDF를 AGPL로 쓰는 것이 이 서비스에 맞는지(대안: Artifex 상용 라이선스)는 법적 해석이 필요하다. 전문가 확인 전까지는 확정으로 보지 않는다.
