@@ -1969,7 +1969,7 @@
           "reviews"
         ],
         "summary": "Today Reviews",
-        "description": "복습 시각(next_review_at)이 지난 본인 단어를 오래된 순으로 돌려준다(PRD 2.6).",
+        "description": "복습 시각(next_review_at)이 지난 본인 단어를 오래된 순으로 돌려준다(PRD 2.6).\n\n하루 한도는 UTC 하루 누적이며 오늘 평가한 수만큼 줄어든다(backend/README.md \"어휘와 복습\").",
         "operationId": "today_reviews_api_v1_reviews_today_get",
         "responses": {
           "200": {
@@ -3713,24 +3713,42 @@
             },
             "type": "array",
             "title": "Items",
-            "description": "복습 시각이 오래된 순으로 최대 limit개"
+            "description": "복습 시각이 오래된 순으로 최대 daily_limit - done_today개(0 미만이면 0)"
           },
           "total_due": {
             "type": "integer",
             "title": "Total Due",
-            "description": "복습 시각이 지난 본인 단어 전체 수"
+            "description": "복습 시각이 지난 본인 단어 전체 수(하루 한도와 무관)"
           },
           "limit": {
             "type": "integer",
             "title": "Limit",
-            "description": "한 번에 돌려주는 최대 수. user_preferences.daily_review_limit, 없으면 REVIEW_DAILY_LIMIT"
+            "description": "daily_limit과 같은 값. 하위 호환을 위해 남긴 필드로 daily_limit을 쓴다"
+          },
+          "daily_limit": {
+            "type": "integer",
+            "title": "Daily Limit",
+            "description": "UTC 하루(00:00 ~ 다음 날 00:00) 누적 복습 한도. user_preferences.daily_review_limit, 없으면 REVIEW_DAILY_LIMIT"
+          },
+          "done_today": {
+            "type": "integer",
+            "title": "Done Today",
+            "description": "오늘(UTC) 평가한 본인 복습 수"
+          },
+          "limit_reached": {
+            "type": "boolean",
+            "title": "Limit Reached",
+            "description": "done_today가 daily_limit 이상이면 true(이때 items는 빈 목록)"
           }
         },
         "type": "object",
         "required": [
           "items",
           "total_due",
-          "limit"
+          "limit",
+          "daily_limit",
+          "done_today",
+          "limit_reached"
         ],
         "title": "ReviewQueue",
         "description": "오늘의 복습: 복습 시각이 지난 본인 단어."
