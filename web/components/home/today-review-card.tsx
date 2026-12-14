@@ -6,7 +6,10 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { getTodayReviews } from "@/lib/api/reviews";
 
-type Load = { phase: "loading" } | { phase: "error" } | { phase: "ready"; totalDue: number };
+type Load =
+  | { phase: "loading" }
+  | { phase: "error" }
+  | { phase: "ready"; available: number; doneToday: number; dailyLimit: number; limitReached: boolean };
 
 /** 홈의 "오늘의 복습" 카드. 복습 수를 읽지 못해도 이 카드만 오류를 보이고 홈의 나머지는 그대로다. */
 export function TodayReviewCard() {
@@ -19,7 +22,7 @@ export function TodayReviewCard() {
     setLoad({ phase: "loading" });
     getTodayReviews().then(
       (queue) => {
-        if (active) setLoad({ phase: "ready", totalDue: queue.total_due });
+        if (active) setLoad({ phase: "ready", available: queue.items.length, doneToday: queue.done_today, dailyLimit: queue.daily_limit, limitReached: queue.limit_reached });
       },
       () => {
         if (active) setLoad({ phase: "error" });
@@ -48,11 +51,19 @@ export function TodayReviewCard() {
           </Button>
         </div>
       )}
-      {load.phase === "ready" && load.totalDue === 0 && <p className="mt-2 text-sm text-muted-foreground">오늘 복습할 단어가 없습니다.</p>}
-      {load.phase === "ready" && load.totalDue > 0 && (
+      {load.phase === "ready" && load.limitReached && (
+        <div className="mt-2 flex flex-col gap-1">
+          <p className="text-sm font-medium">오늘 목표를 마쳤습니다</p>
+          <p className="text-sm text-muted-foreground">
+            오늘 {load.doneToday} / {load.dailyLimit}
+          </p>
+        </div>
+      )}
+      {load.phase === "ready" && !load.limitReached && load.available === 0 && <p className="mt-2 text-sm text-muted-foreground">오늘 복습할 단어가 없습니다.</p>}
+      {load.phase === "ready" && !load.limitReached && load.available > 0 && (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm">
-            오늘 복습할 단어 <strong className="text-lg font-semibold">{load.totalDue}개</strong>
+            오늘 복습할 단어 <strong className="text-lg font-semibold">{load.available}개</strong>
           </p>
           <Link href="/review" className="inline-flex min-h-11 items-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/80">
             복습 시작

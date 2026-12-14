@@ -16,7 +16,7 @@ import { emptyStats, stats } from "./stats-fixtures";
 beforeEach(() => {
   getStatsSummary.mockReset();
   getTodayReviews.mockReset();
-  getTodayReviews.mockResolvedValue({ items: [], total_due: 0, limit: 20 });
+  getTodayReviews.mockResolvedValue({ items: [], total_due: 0, daily_limit: 20, done_today: 0, limit_reached: false });
 });
 
 describe("홈의 학습 통계 카드", () => {
@@ -41,7 +41,7 @@ describe("홈의 학습 통계 카드", () => {
   });
 
   it("통계 오류는 이 카드에만 보이고 홈의 다른 카드는 그대로이며, 다시 시도할 수 있다", async () => {
-    getTodayReviews.mockResolvedValue({ items: [], total_due: 4, limit: 20 });
+    getTodayReviews.mockResolvedValue({ items: [{ id: "v1" }, { id: "v2" }, { id: "v3" }, { id: "v4" }], total_due: 4, daily_limit: 20, done_today: 0, limit_reached: false });
     getStatsSummary.mockRejectedValueOnce(new TypeError("Failed to fetch"));
     render(<HomePage />);
 

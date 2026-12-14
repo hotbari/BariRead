@@ -143,10 +143,21 @@ describe("목록·상세·삭제", () => {
 });
 
 describe("복습", () => {
-  it("getTodayReviews는 /reviews/today를 읽는다", async () => {
-    fetchMock.mockResolvedValue(json({ items: [], total_due: 0, limit: 20 }));
-    await expect(getTodayReviews()).resolves.toEqual({ items: [], total_due: 0, limit: 20 });
+  it("getTodayReviews는 /reviews/today를 읽고 하루 한도 필드를 그대로 돌려준다", async () => {
+    const body = { items: [], total_due: 4, daily_limit: 20, done_today: 20, limit_reached: true };
+    fetchMock.mockResolvedValue(json(body));
+    const queue = await getTodayReviews();
+    expect(queue).toEqual(body);
+    expect(queue.daily_limit).toBe(20);
+    expect(queue.done_today).toBe(20);
+    expect(queue.limit_reached).toBe(true);
     expect(fetchMock.mock.calls[0][0]).toBe("http://api.test/api/v1/reviews/today");
+  });
+
+  it("하위 호환용 limit 필드가 함께 와도 받아들인다", async () => {
+    const body = { items: [], total_due: 0, daily_limit: 20, done_today: 0, limit_reached: false, limit: 20 };
+    fetchMock.mockResolvedValue(json(body));
+    await expect(getTodayReviews()).resolves.toMatchObject({ daily_limit: 20, done_today: 0, limit_reached: false });
   });
 
   it("recordReview는 vocabulary_id와 rating을 보낸다", async () => {

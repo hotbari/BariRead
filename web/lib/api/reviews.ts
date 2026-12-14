@@ -4,11 +4,16 @@ import type { VocabularyDetail, VocabularyRead } from "@/lib/api/vocabulary";
 export type ReviewRating = "AGAIN" | "HARD" | "GOOD" | "EASY";
 
 export interface ReviewQueue {
-  /** 복습 시각이 오래된 순으로 최대 `limit`개 */
+  /** 복습 시각이 오래된 순으로 최대 `daily_limit - done_today`개 */
   items: VocabularyDetail[];
-  /** 복습 시각이 지난 본인 단어 전체 수 */
+  /** 복습 시각이 지난 본인 단어 전체 수(하루 한도와 무관) */
   total_due: number;
-  limit: number;
+  /** 하루 복습 목표(UTC 하루 누적) */
+  daily_limit: number;
+  /** 오늘(UTC) 평가한 수 */
+  done_today: number;
+  /** `done_today`가 `daily_limit`에 닿았는지 */
+  limit_reached: boolean;
 }
 
 export interface ReviewRead {
