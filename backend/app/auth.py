@@ -2,8 +2,9 @@ import uuid
 from typing import Annotated
 
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from jwt import PyJWK
 from pydantic import BaseModel
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
@@ -11,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.db import get_session
+from app.jwks import ASYMMETRIC_ALGORITHMS, JwksCache
 from app.models import User
 
 # Supabase Auth가 발급하는 access token의 audience
@@ -33,18 +35,48 @@ def _unauthorized(detail: str) -> HTTPException:
     )
 
 
+def _verification_key(
+    token: str, settings: Settings, jwks: JwksCache | None
+) -> tuple[str | PyJWK, str]:
+    """토큰 헤더의 alg로 검증 경로를 고른다. 설정되지 않은 방식의 알고리즘은 거부한다.
+
+    HS256은 SUPABASE_JWT_SECRET이 있을 때만, ES256·RS256은 SUPABASE_URL(JWKS)이 있을 때만 받는다.
+    HS256 토큰은 공유 비밀로만, 비대칭 토큰은 JWKS 공개 키로만 검증하므로 공개 키를 HMAC 비밀로
+    쓰는 알고리즘 혼동이 생기지 않는다.
+    """
+    header = jwt.get_unverified_header(token)
+    alg = header.get("alg")
+    secret = settings.supabase_jwt_secret.get_secret_value()
+    if alg == "HS256" and secret:
+        return secret, alg
+    if alg in ASYMMETRIC_ALGORITHMS and jwks is not None:
+        kid = header.get("kid")
+        if not isinstance(kid, str):
+            raise jwt.InvalidTokenError("kid가 없다")
+        # 조회 실패나 모르는 kid면 None이다(원인은 jwks 모듈이 로그에 남긴다).
+        key = jwks.get_key(kid)
+        if key is None:
+            raise jwt.InvalidTokenError("검증할 공개 키가 없다")
+        # PyJWK로 넘기면 PyJWT가 토큰의 alg와 키의 알고리즘이 같은지도 확인한다.
+        return key, alg
+    raise jwt.InvalidAlgorithmError("허용하지 않는 알고리즘")
+
+
 def get_token_user(
+    request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> CurrentUser:
-    """Authorization: Bearer 헤더의 Supabase JWT(HS256)를 검증하고 사용자를 돌려준다."""
+    """Authorization: Bearer 헤더의 Supabase JWT(HS256 또는 JWKS의 ES256·RS256)를 검증하고
+    사용자를 돌려준다."""
     if credentials is None:
         raise _unauthorized("Not authenticated")
     try:
+        key, alg = _verification_key(credentials.credentials, settings, request.app.state.jwks)
         claims = jwt.decode(
             credentials.credentials,
-            settings.supabase_jwt_secret.get_secret_value(),
-            algorithms=["HS256"],
+            key,
+            algorithms=[alg],
             audience=SUPABASE_AUDIENCE,
             options={"require": ["exp", "sub", "aud"]},
         )
