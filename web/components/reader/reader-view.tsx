@@ -100,7 +100,6 @@ function ReaderBody({ document, focusAnnotationId }: { document: DocumentRead; f
           </Badge>
           {document.author && <span className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{document.author}</span>}
         </div>
-        {document.status === "READY" && <TranslationToolbar translation={translation} />}
         <Link
           href={`/documents/${document.id}/notes`}
           className="inline-flex min-h-11 w-fit items-center gap-1.5 text-sm font-medium underline-offset-4 hover:underline"
@@ -122,6 +121,12 @@ function ReaderBody({ document, focusAnnotationId }: { document: DocumentRead; f
           </p>
         )}
       </header>
+      {/* sticky는 부모 블록 안에서만 붙으므로 header 밖에 둔다. 스크롤해도 번역 토글과 진행 상황이 보인다. */}
+      {document.status === "READY" && (
+        <div className="sticky top-0 z-10 -mx-4 border-b bg-background/95 px-4 py-2 backdrop-blur md:-mx-10 md:px-10">
+          <TranslationToolbar translation={translation} />
+        </div>
+      )}
       {/* PC: 원문 중앙 + 우측 분석 패널(좌측 목차는 아직 없다). 모바일: 패널은 하단 시트로 뜨므로 시트 높이만큼 아래 여백을 둬 선택한 글을 시트 위로 올릴 수 있게 한다. */}
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <article aria-label="원문" className={sheetOpen ? "min-w-0 max-lg:pb-[50dvh]" : "min-w-0"}>
