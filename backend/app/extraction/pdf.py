@@ -1,8 +1,8 @@
 """PyMuPDF로 PDF 본문을 추출한다.
 
 세그먼트는 페이지 안의 텍스트 블록(문단) 단위다. PyMuPDF는 줄 간격과 위치로 줄을 블록으로 묶으며,
-블록 안의 줄바꿈은 공백으로 이어 한 문단으로 만든다. 단 경계에서 끊긴 문단은 app/extraction/merge.py가
-한 페이지 안에서 다시 잇는다. 순서는 PDF에 기록된 순서를 따른다.
+블록 안의 줄바꿈은 공백으로 이어 한 문단으로 만든다. 단 경계에서 끊긴 문단은
+app/extraction/merge.py가 한 페이지 안에서 다시 잇는다. 순서는 PDF에 기록된 순서를 따른다.
 
 추출은 문서마다 새 자식 프로세스(spawn)에서 한다. 작은 파일이 페이지 하나에서 수 GB를 쓰게 만드는
 PDF(압축 폭탄, 같은 Form XObject를 수없이 그리는 페이지)가 API 프로세스를 죽이지 않게 하고,
@@ -273,7 +273,8 @@ def _extract_pdf(data: bytes, limits: PdfLimits) -> ExtractedDocument:
                 ]
                 chars += sum(len(text) for text in texts)
                 paragraphs.extend(
-                    Paragraph(text=text, page_number=page.number + 1) for text in merge_blocks(texts)
+                    Paragraph(text=text, page_number=page.number + 1)
+                    for text in merge_blocks(texts)
                 )
                 if chars > limits.max_text_chars:
                     raise _too_large()

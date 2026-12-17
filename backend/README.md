@@ -58,6 +58,7 @@ Postgres에서 `upgrade head`를 실행하면 마이그레이션 `0002`가 이 �
 | `AI_MAX_CONCURRENT_CALLS_PER_USER` | 아니오 | 사용자 한 명의 동시 AI 호출 수(프로세스 단위). 넘으면 `503 AI_BUSY`. 기본값 `4`. |
 | `AI_RESERVED_INTERACTIVE_CALLS` | 아니오 | 전체 번역(배경 호출)이 위 두 상한 각각에서 비워 두는 대화형 호출(단어·문장 분석, 선택 번역) 자리 수. 기본값 `1`(기본 상한에서 전체 번역은 사용자별 3, 프로세스 전체 15까지). 두 상한보다 작아야 하며 아니면 앱이 시작되지 않는다. `0`이면 전체 번역도 상한을 다 쓴다. |
 | `FULL_TRANSLATION_CONCURRENCY` | 아니오 | 전체 번역에서 문서 하나의 문단을 동시에 번역하는 수. 기본값 `2`. |
+| `FULL_TRANSLATION_CHUNK_CHARS` | 아니오 | 전체 번역에서 이어진 문단을 한 번의 AI 호출로 묶을 때 묶음의 목표 글자 수. 기본값 `1200`. `0`이면 문단마다 호출한다. 호출마다 반복되는 지시문 비용과 하루 요청 한도를 줄인다. |
 | `FULL_TRANSLATION_MAX_JOBS` | 아니오 | 한 프로세스에서 동시에 도는 전체 번역 작업 수. 나머지는 차례를 기다린다. 기본값 `2`. |
 | `VOCABULARY_MAX_CHARS` | 아니오 | 단어 저장의 `contextual_meaning`·`dictionary_definition`·`etymology`·`note` 각각과 `related_words`·`example_sentences`(JSON으로 쓴 길이)의 최대 글자 수. 넘으면 `413`. 기본값 `4000`. 단어(`selected_text`)와 기본형(`lemma`)은 `AI_WORD_MAX_CHARS`를 따른다. |
 | `ANNOTATION_TEXT_MAX_CHARS` | 아니오 | 하이라이트·메모의 선택 원문(`selected_text`) 최대 글자 수(코드 포인트). 넘으면 `413`. 기본값 `2000`. |
