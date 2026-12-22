@@ -38,7 +38,7 @@ from app.schemas import (
 )
 from app.services import documents as service
 from app.services import processing
-from app.services.reading_sessions import get_last_position
+from app.services.reading_sessions import get_last_position, list_recent_documents
 from app.storage import Storage
 
 router = APIRouter(prefix="/documents", tags=["documents"])
@@ -287,6 +287,16 @@ def list_documents(
 ) -> list[DocumentRead]:
     """본인 문서 목록. 최신 등록순."""
     return [DocumentRead.model_validate(d) for d in service.list_documents(session, user.id)]
+
+
+@router.get("/recent")
+def list_recent(
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    session: Annotated[Session, Depends(get_session)],
+    limit: Annotated[int, Query(ge=1, le=20)] = 5,
+) -> list[DocumentRead]:
+    """최근에 읽은 본인 문서. 가장 최근에 읽기 시작한 순."""
+    return [DocumentRead.model_validate(d) for d in list_recent_documents(session, user.id, limit)]
 
 
 @router.get("/{document_id}", responses=NOT_FOUND)

@@ -10,6 +10,9 @@ vi.mock("@/lib/api/reviews", async (importOriginal) => ({
   getTodayReviews,
 }));
 
+// 홈의 최근 읽은 문서 카드는 이 파일의 대상이 아니므로 제목만 남기고 대체한다.
+vi.mock("@/components/home/recent-documents-card", () => ({ RecentDocumentsCard: () => <h2>최근 읽은 문서</h2> }));
+
 import HomePage from "@/app/(app)/page";
 import { emptyStats, stats } from "./stats-fixtures";
 
