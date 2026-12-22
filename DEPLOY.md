@@ -2,6 +2,9 @@
 
 출시(앱 배포)와 소스 공개 전에 운영자가 확인할 항목이다. 이 문서에 적힌 사실은 2026-12-14에 저장소에서 직접 확인한 것이며, 확인하지 못한 것은 그렇게 표시했다. 법률 해석은 하지 않는다. 라이선스·약관 항목은 전문가 확인이 필요하다.
 
+> 실제 배포 절차(Fly.io·Vercel·Supabase)와 준비된 설정 파일은 [`docs/deploy-fly.md`](docs/deploy-fly.md)에 있다. 이 문서는 그 절차를 밟기 전에 확인할 항목을 다룬다.
+
+
 CI(`.github/workflows/ci.yml`)는 PR과 `main` push마다 백엔드(`ruff check`, `ruff format --check`, `pytest`)와 웹(`lint`, `test`, `build`)을 돌린다. 백엔드 테스트는 `tests/postgres.py`가 임시 Postgres 클러스터를 띄워 실제 DB로 돈다. `tests/test_extraction.py`의 `test_pdf_extraction_memory_limit`은 `RLIMIT_AS`가 적용되는 Linux에서만 실행되므로, macOS·Windows에서 `pytest`를 돌리면 이 1건이 skip으로 보고된다. Linux인 CI 러너에서는 이 테스트까지 모두 돈다.
 
 ## 1. 인스턴스는 하나라는 전제

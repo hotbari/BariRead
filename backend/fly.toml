@@ -1,0 +1,62 @@
+# BariRead API — Fly.io 배포 설정
+#
+# 인스턴스는 하나만 띄운다. 동시 AI 호출 상한·문서 처리·전체 번역 작업이 모두
+# 프로세스 메모리 안에 있어서, 머신이 둘이면 합계 상한이 두 배가 되고 로컬 저장소도
+# 갈라진다 (DEPLOY.md §1).
+#
+# 배포 절차는 docs/deploy-fly.md.
+
+app = "bariread-api"
+primary_region = "nrt"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[deploy]
+  # 새 머신을 띄우기 전에 마이그레이션을 적용한다.
+  # alembic/env.py 가 DATABASE_URL 설정을 읽으므로 시크릿이 먼저 등록돼 있어야 한다.
+  release_command = "alembic upgrade head"
+  # 기존 머신을 끈 뒤 새 머신을 띄운다. 겹쳐 띄우면 그동안 상한이 두 배가 된다.
+  strategy = "immediate"
+
+[env]
+  STORAGE_BACKEND = "local"
+  STORAGE_DIR = "/data/storage"
+  AI_PROVIDER = "anthropic"
+  AI_MODEL = "claude-haiku-5-5"
+  AI_EFFORT = "low"
+  # SSRF 방어. 운영에서는 반드시 false.
+  FETCH_ALLOW_PRIVATE_HOSTS = "false"
+  # 공개 배포 초기에는 비용 상한을 낮게 잡는다. 기본값은 200.
+  AI_DAILY_REQUEST_LIMIT = "50"
+  # 머신 1개 기준값. 머신을 늘리면 이 값들을 1/N로 낮춰야 한다.
+  AI_MAX_CONCURRENT_CALLS = "8"
+  AI_MAX_CONCURRENT_CALLS_PER_USER = "2"
+  PROCESSING_CONCURRENCY = "2"
+  FULL_TRANSLATION_MAX_JOBS = "1"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  # 자동 정지를 끈다. 응답을 돌려준 뒤 BackgroundTasks 로 문서를 처리하므로,
+  # 유휴로 판단해 머신을 멈추면 처리 중인 문서가 끊긴다.
+  auto_stop_machines = false
+  auto_start_machines = false
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "30s"
+
+[[mounts]]
+  source = "bariread_data"
+  destination = "/data"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  # PyMuPDF 로 PDF를 열고 본문을 추출하므로 512MB 는 빠듯하다.
+  memory = "1gb"
+  cpus = 1
