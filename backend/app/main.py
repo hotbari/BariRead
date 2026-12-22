@@ -26,6 +26,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="BariRead API")
     # 요청마다 쓰는 DB 엔진과 저장소 어댑터. 둘 다 만들 때 접속하지 않는다.
     app.state.engine = create_db_engine(settings.database_url)
+    # public.users 행을 이미 확인한 사용자. 요청마다 DB 왕복(insert+commit)을 하지 않으려는 캐시다.
+    app.state.known_user_ids = set()
     app.state.storage = create_storage(settings)
     # SUPABASE_URL이 있으면 비대칭 서명 토큰을 그 프로젝트의 JWKS로 검증한다.
     # 만들 때 조회하지 않고 첫 비대칭 토큰에서 조회한다.

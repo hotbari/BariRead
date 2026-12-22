@@ -38,6 +38,17 @@ def test_repeated_requests_do_not_duplicate_user(api: Api) -> None:
     assert len(user_rows(api.dsn, user_id)) == 1
 
 
+def test_known_user_skips_the_users_write(api: Api) -> None:
+    # 한 번 확인한 사용자는 이후 요청에서 users를 다시 쓰지 않는다(요청마다 DB 왕복을 줄이는 캐시).
+    user_id = uuid.uuid4()
+    headers = user_headers(user_id, "first@example.com")
+    assert api.client.get("/api/v1/me", headers=headers).status_code == 200
+    with psycopg.connect(api.dsn) as conn:
+        conn.execute("DELETE FROM users WHERE id = %s", (user_id,))
+    assert api.client.get("/api/v1/me", headers=headers).status_code == 200
+    assert user_rows(api.dsn, user_id) == []
+
+
 def test_existing_user_row_is_not_changed(api: Api) -> None:
     # ON CONFLICT DO NOTHING: 이미 있는 행은 토큰의 이메일이 달라도 그대로 둔다.
     user_id = uuid.uuid4()
