@@ -101,7 +101,7 @@ export function PdfReaderHarness({
   notes = idleNotes(),
   segments = [],
   ...rest
-}: HarnessProps & { segments?: SegmentRead[] }) {
+}: HarnessProps & { segments?: SegmentRead[]; translationSlot?: HTMLElement | null }) {
   const state: SegmentsState = { segments, phase: "done", reload: vi.fn() };
   return <PdfReader {...rest} segments={state} analysis={analysis} translation={translation} notes={notes} />;
 }

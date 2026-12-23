@@ -335,4 +335,25 @@ describe("PdfReader 텍스트 선택·문단 번역", () => {
       expect(screen.queryByRole("button", { name: "이 페이지만 번역" })).toBeNull();
     });
   });
+
+  it("번역 슬롯이 주어지면(PC 우측 패널) 문단 번역을 페이지 아래 대신 그 슬롯에 그린다", async () => {
+    const translated = [segment(0, 1, "Intro on the first page.", "첫 페이지 소개."), segments[1], segments[2]];
+    const slot = document.createElement("div");
+    document.body.appendChild(slot);
+    const view = render(
+      <PdfReader
+        document={doc}
+        progress={progressOf()}
+        segments={translated}
+        analysis={idleAnalysis()}
+        translation={idleTranslation({ showAll: true, isOpen: () => true })}
+        translationSlot={slot}
+      />,
+    );
+    await screen.findByText("/ 5");
+
+    expect(slot.textContent).toContain("첫 페이지 소개.");
+    expect(view.container.textContent).not.toContain("첫 페이지 소개.");
+    slot.remove();
+  });
 });
