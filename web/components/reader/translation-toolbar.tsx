@@ -14,7 +14,7 @@ export function TranslationToolbar({ translation }: { translation: FullTranslati
   const limitPaused = status?.status === "PAUSED" && status.stop_code === "AI_DAILY_LIMIT";
   const resetPassed = useIsPast(status?.resets_at);
 
-  const label = showAll ? "번역 숨기기" : status?.status === "NOT_STARTED" ? "전체 번역" : "번역 보기";
+  const label = showAll ? "전체 번역 숨기기" : status?.status === "NOT_STARTED" ? "전체 번역" : "전체 번역 보기";
   const canContinue =
     status !== null && (status.status === "PAUSED" || status.status === "STALLED" || (status.status === "COMPLETED" && status.pending > 0));
   const percent = status && status.total > 0 ? Math.round((status.done / status.total) * 100) : 0;

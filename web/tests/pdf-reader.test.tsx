@@ -37,6 +37,7 @@ vi.mock("@/lib/api/documents", async (importOriginal) => ({
 }));
 
 import { idleAnalysis, idleTranslation, PdfReaderHarness as PdfReader } from "./reader-harness";
+import type { FullTranslationController } from "@/hooks/use-full-translation";
 import type { ReadingProgress } from "@/hooks/use-reading-progress";
 import type { DocumentRead, SegmentRead } from "@/lib/api/documents";
 
@@ -277,5 +278,61 @@ describe("PdfReader 텍스트 선택·문단 번역", () => {
     expect(list.textContent).toContain("Intro on the first page.");
     expect(list.textContent).toContain("첫 페이지 소개.");
     expect(list.textContent).not.toContain("Only on page two."); // 다른 페이지 문단
+  });
+
+  describe("이 페이지만 번역 버튼", () => {
+    const pageOne = [segment(0, 1, "Intro on the first page.", "첫 페이지 소개."), segments[1], segments[2]];
+    const completed = { status: "COMPLETED" } as FullTranslationController["status"];
+
+    it("이 페이지 문단을 한 번에 열고, 번역이 없는 문단만 segment_ids로 요청한다", async () => {
+      const translation = idleTranslation({ status: completed });
+      const user = userEvent.setup();
+      render(<PdfReader document={doc} progress={progressOf()} segments={pageOne} analysis={idleAnalysis()} translation={translation} />);
+      await screen.findByText("/ 5");
+
+      const button = screen.getByRole("button", { name: "이 페이지만 번역" });
+      expect(button.getAttribute("aria-pressed")).toBe("false");
+      await user.click(button);
+
+      expect(translation.setOpen).toHaveBeenCalledWith(["s0", "s1"], true);
+      expect(translation.start).toHaveBeenCalledWith({ segmentIds: ["s1"] });
+    });
+
+    it("이 페이지 문단이 모두 열려 있으면 눌림 상태이고, 누르면 닫기만 한다", async () => {
+      const translation = idleTranslation({ status: completed, isOpen: (id) => id !== "s2" });
+      const user = userEvent.setup();
+      render(<PdfReader document={doc} progress={progressOf()} segments={pageOne} analysis={idleAnalysis()} translation={translation} />);
+      await screen.findByText("/ 5");
+
+      const button = screen.getByRole("button", { name: "이 페이지만 번역" });
+      expect(button.getAttribute("aria-pressed")).toBe("true");
+      await user.click(button);
+
+      expect(translation.setOpen).toHaveBeenCalledWith(["s0", "s1"], false);
+      expect(translation.start).not.toHaveBeenCalled();
+    });
+
+    it("전체 번역이 진행 중이면 새로 요청하지 않고 열기만 한다", async () => {
+      const translation = idleTranslation({ status: { status: "RUNNING" } as FullTranslationController["status"] });
+      const user = userEvent.setup();
+      render(<PdfReader document={doc} progress={progressOf()} segments={pageOne} analysis={idleAnalysis()} translation={translation} />);
+      await screen.findByText("/ 5");
+
+      await user.click(screen.getByRole("button", { name: "이 페이지만 번역" }));
+
+      expect(translation.setOpen).toHaveBeenCalledWith(["s0", "s1"], true);
+      expect(translation.start).not.toHaveBeenCalled();
+    });
+
+    it("번역 상태를 읽기 전에는 누를 수 없고, 이 페이지에 문단이 없으면 버튼이 없다", async () => {
+      const first = render(<PdfReader document={doc} progress={progressOf()} segments={pageOne} analysis={idleAnalysis()} translation={idleTranslation()} />);
+      await screen.findByText("/ 5");
+      expect((screen.getByRole("button", { name: "이 페이지만 번역" }) as HTMLButtonElement).disabled).toBe(true);
+      first.unmount();
+
+      render(<PdfReader document={doc} progress={progressOf()} segments={[segments[2]]} analysis={idleAnalysis()} translation={idleTranslation({ status: completed })} />);
+      await screen.findByText("/ 5");
+      expect(screen.queryByRole("button", { name: "이 페이지만 번역" })).toBeNull();
+    });
   });
 });

@@ -119,7 +119,7 @@ describe("문단별 전체 번역(독서 화면)", () => {
     click("전체 번역");
     await flush();
     expect(translations.startFullTranslation).toHaveBeenCalledWith({ document_id: "d1" });
-    expect(screen.getByRole("button", { name: "번역 숨기기" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "전체 번역 숨기기" })).toBeTruthy();
     expect(screen.getByRole("progressbar", { name: "전체 번역 진행률" }).getAttribute("aria-valuenow")).toBe("0");
 
     // 3초 뒤 첫 문단이 번역됨 → 세그먼트를 다시 읽어 그 문단 아래에 번역이 나타난다
@@ -148,15 +148,15 @@ describe("문단별 전체 번역(독서 화면)", () => {
     translations.getFullTranslation.mockResolvedValue(status({ status: "COMPLETED", done: 2, pending: 0, segments: segmentStates("DONE", "DONE") }));
     await open();
 
-    // 이미 번역된 문서를 다시 열면 번역은 숨겨진 채이고 버튼은 '번역 보기'
+    // 이미 번역된 문서를 다시 열면 번역은 숨겨진 채이고 버튼은 '전체 번역 보기'
     expect(screen.queryByText(/첫 문단 번역\./)).toBeNull();
-    click("번역 보기");
+    click("전체 번역 보기");
     expect(screen.getAllByText(/문단 번역\./)).toHaveLength(2);
 
-    click("번역 숨기기");
+    click("전체 번역 숨기기");
     expect(screen.queryByText(/문단 번역\./)).toBeNull();
     expect(screen.getByText("Original paragraph 0.")).toBeTruthy();
-    click("번역 보기");
+    click("전체 번역 보기");
     expect(screen.getAllByText(/문단 번역\./)).toHaveLength(2);
 
     expect(translations.startFullTranslation).not.toHaveBeenCalled();
@@ -180,7 +180,7 @@ describe("문단별 전체 번역(독서 화면)", () => {
     translations.getFullTranslation.mockResolvedValue(status({ status: "COMPLETED", done: 1, failed: 1, pending: 0, segments: segmentStates("DONE", "FAILED") }));
     translations.startFullTranslation.mockResolvedValue(status({ status: "RUNNING" }));
     await open();
-    click("번역 보기");
+    click("전체 번역 보기");
 
     expect(screen.getByText("이 문단은 번역하지 못했습니다.")).toBeTruthy();
     const retry = within(screen.getByText("이 문단은 번역하지 못했습니다.").parentElement!).getByRole("button", { name: "다시 시도" });
@@ -229,7 +229,7 @@ describe("TranslationToolbar 상태 안내", () => {
   it("상태를 읽기 전에는 버튼이 비활성이다", () => {
     render(<TranslationToolbar translation={idleTranslation({ status: null })} />);
 
-    expect((screen.getByRole("button", { name: "번역 보기" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "전체 번역 보기" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("한도 초과로 멈추면 초기화 시각을 알리고 그때까지 '이어서 번역'을 막는다", () => {

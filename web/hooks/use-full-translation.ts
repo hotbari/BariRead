@@ -31,6 +31,8 @@ export interface FullTranslationController {
    */
   toggleAll: () => void;
   toggleSegment: (segmentId: string) => void;
+  /** 지정한 문단들을 한 번에 열거나 닫는다(PDF의 "이 페이지만 번역"). 요청은 보내지 않는다. */
+  setOpen: (segmentIds: string[], open: boolean) => void;
   /** 이어서 번역하거나(기본) 실패한 문단만(`retryFailed`) 또는 지정한 문단만(`segmentIds`) 다시 번역한다 */
   start: (options?: { retryFailed?: boolean; segmentIds?: string[] }) => void;
   /** 진행 상태를 다시 읽는다(처음 읽기에 실패했을 때) */
@@ -98,6 +100,21 @@ export function useFullTranslation(documentId: string, enabled: boolean, onProgr
     setFlipped(new Set());
   }, [showAll, start]);
 
+  const setOpen = useCallback(
+    (segmentIds: string[], open: boolean) => {
+      // 열림은 showAll을 문단별로 뒤집은 값이므로, 원하는 값이 showAll과 다를 때만 뒤집어 둔다.
+      setFlipped((prev) => {
+        const next = new Set(prev);
+        for (const id of segmentIds) {
+          if (open !== showAll) next.add(id);
+          else next.delete(id);
+        }
+        return next;
+      });
+    },
+    [showAll],
+  );
+
   const toggleSegment = useCallback((segmentId: string) => {
     setFlipped((prev) => {
       const next = new Set(prev);
@@ -118,9 +135,10 @@ export function useFullTranslation(documentId: string, enabled: boolean, onProgr
       segmentStatus: (segmentId) => statusById.get(segmentId),
       toggleAll,
       toggleSegment,
+      setOpen,
       start,
       refresh,
     }),
-    [status, requesting, error, showAll, flipped, statusById, toggleAll, toggleSegment, start, refresh],
+    [status, requesting, error, showAll, flipped, statusById, toggleAll, toggleSegment, setOpen, start, refresh],
   );
 }

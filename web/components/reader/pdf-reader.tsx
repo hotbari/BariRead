@@ -2,7 +2,7 @@
 
 import "pdfjs-dist/web/pdf_viewer.css";
 
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Languages } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { ReadingFooter } from "@/components/reader/reading-footer";
@@ -63,6 +63,18 @@ export function PdfReader({ document: doc, progress, segments, analysis, transla
     () => segments.segments.filter((segment) => segment.page_number === page),
     [segments.segments, page],
   );
+  // "이 페이지만 번역": 이 페이지 문단을 한꺼번에 열고 닫는다. 열 때 번역이 없는 문단만 번역을 요청한다.
+  const pageTranslationOpen = pageSegments.length > 0 && pageSegments.every((segment) => translation.isOpen(segment.id));
+  const togglePageTranslation = () => {
+    translation.setOpen(
+      pageSegments.map((segment) => segment.id),
+      !pageTranslationOpen,
+    );
+    if (pageTranslationOpen) return;
+    const missing = pageSegments.filter((segment) => !segment.translation).map((segment) => segment.id);
+    // 전체 번역이 진행 중이면 그 작업이 이 문단들도 번역하므로 새로 요청하지 않는다.
+    if (missing.length > 0 && translation.status?.status !== "RUNNING") translation.start({ segmentIds: missing });
+  };
   const { selection, dismiss } = useTextSelection((range, current) =>
     textRef.current ? resolvePdfSelection(range, current.toString(), textRef.current, pageSegments) : null,
   );
@@ -250,7 +262,8 @@ export function PdfReader({ document: doc, progress, segments, analysis, transla
         </div>
       </div>
       {selection && <SelectionActions selection={selection} analysis={analysis} notes={notes} dismiss={dismiss} />}
-      {pageSegments.length > 0 && (translation.showAll || pageSegments.some((segment) => segment.translation)) && (
+      {pageSegments.length > 0 &&
+        (translation.showAll || pageSegments.some((segment) => segment.translation || translation.isOpen(segment.id))) && (
         <section aria-label="이 페이지의 문단 번역" className="mt-4 flex flex-col gap-4 pb-8">
           <h2 className="text-sm font-semibold">이 페이지의 문단 번역</h2>
           {pageSegments.map((segment) => (
@@ -298,6 +311,18 @@ export function PdfReader({ document: doc, progress, segments, analysis, transla
             <ChevronRight aria-hidden className="size-5" />
           </Button>
         </div>
+        {pageSegments.length > 0 && (
+          <Button
+            type="button"
+            variant={pageTranslationOpen ? "secondary" : "outline"}
+            aria-pressed={pageTranslationOpen}
+            disabled={translation.status === null || translation.requesting}
+            onClick={togglePageTranslation}
+            className="h-11 px-3"
+          >
+            <Languages aria-hidden className="size-4" />이 페이지만 번역
+          </Button>
+        )}
       </ReadingFooter>
     </>
   );
