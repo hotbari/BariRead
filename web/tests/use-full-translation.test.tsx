@@ -162,6 +162,24 @@ describe("useFullTranslation", () => {
     expect([result.current.isOpen("s0"), result.current.isOpen("s1")]).toEqual([false, false]);
   });
 
+  it("여러 문단을 한 번에 열고 닫으며(전체 표시 중에도), 요청은 보내지 않는다", async () => {
+    api.getFullTranslation.mockResolvedValue(status({ status: "COMPLETED" }));
+    const { result } = setup();
+    await flush();
+    const opened = () => ["s0", "s1", "s2"].map((id) => result.current.isOpen(id));
+
+    act(() => result.current.setOpen(["s0", "s1"], true));
+    expect(opened()).toEqual([true, true, false]);
+    act(() => result.current.setOpen(["s0", "s1"], false));
+    expect(opened()).toEqual([false, false, false]);
+    act(() => result.current.toggleAll());
+    act(() => result.current.setOpen(["s1"], false));
+    expect(opened()).toEqual([true, false, true]);
+    act(() => result.current.setOpen(["s1"], true));
+    expect(opened()).toEqual([true, true, true]);
+    expect(api.startFullTranslation).not.toHaveBeenCalled();
+  });
+
   it("실패한 문단 다시 번역은 retry_failed로, 문단 하나는 segment_ids로 요청한다", async () => {
     api.getFullTranslation.mockResolvedValue(status({ status: "COMPLETED", failed: 1 }));
     api.startFullTranslation.mockResolvedValue(status({ status: "RUNNING" }));

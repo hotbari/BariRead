@@ -209,3 +209,38 @@ def test_unknown_session_is_404(api: Api, alice: uuid.UUID) -> None:
 def test_reading_session_endpoints_require_auth(api: Api) -> None:
     assert api.client.post(SESSIONS, json={"document_id": str(uuid.uuid4())}).status_code == 401
     assert api.client.patch(f"{SESSIONS}/{uuid.uuid4()}", json={}).status_code == 401
+
+
+def test_recent_documents_are_ordered_by_latest_session(api: Api, alice: uuid.UUID) -> None:
+    headers = user_headers(alice)
+    first, second, unread = (create_document(api, alice) for _ in range(3))
+    for document_id in (first, second, first):
+        api.client.post(SESSIONS, headers=headers, json={"document_id": document_id})
+
+    response = api.client.get("/api/v1/documents/recent", headers=headers)
+    assert response.status_code == 200
+    # 같은 문서의 세션이 여러 개여도 한 번만 나오고, 읽은 적 없는 문서는 빠진다.
+    assert [d["id"] for d in response.json()] == [first, second]
+    assert unread not in [d["id"] for d in response.json()]
+
+    response = api.client.get("/api/v1/documents/recent?limit=1", headers=headers)
+    assert [d["id"] for d in response.json()] == [first]
+
+
+def test_recent_documents_hide_other_users_reading(
+    api: Api, alice: uuid.UUID, bob: uuid.UUID
+) -> None:
+    document_id = create_document(api, alice)
+    api.client.post(SESSIONS, headers=user_headers(alice), json={"document_id": document_id})
+
+    response = api.client.get("/api/v1/documents/recent", headers=user_headers(bob))
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_recent_documents_reject_invalid_limit(api: Api, alice: uuid.UUID) -> None:
+    for limit in (0, 21):
+        response = api.client.get(
+            f"/api/v1/documents/recent?limit={limit}", headers=user_headers(alice)
+        )
+        assert response.status_code == 422

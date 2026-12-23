@@ -101,6 +101,11 @@ export function listDocuments(): Promise<DocumentRead[]> {
   return apiFetch<DocumentRead[]>("/documents");
 }
 
+/** 최근에 읽은 문서(가장 최근에 읽기 시작한 순). */
+export function listRecentDocuments(limit = 5): Promise<DocumentRead[]> {
+  return apiFetch<DocumentRead[]>(`/documents/recent?limit=${limit}`);
+}
+
 export function getDocument(id: string): Promise<DocumentRead> {
   return apiFetch<DocumentRead>(`/documents/${id}`);
 }

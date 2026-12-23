@@ -180,20 +180,25 @@ def delete_document(
 def list_segments(
     session: Session, user_id: uuid.UUID, document_id: uuid.UUID, *, limit: int, offset: int
 ) -> tuple[list[DocumentSegment], int]:
+    # 소유 확인과 전체 개수를 본문 조회 한 번에 함께 한다(원격 DB에서 쿼리마다 왕복이 든다).
+    rows = session.execute(
+        select(DocumentSegment, func.count().over())
+        .join(Document, Document.id == DocumentSegment.document_id)
+        .where(DocumentSegment.document_id == document_id, Document.user_id == user_id)
+        .order_by(DocumentSegment.segment_index)
+        .limit(limit)
+        .offset(offset)
+    ).all()
+    if rows:
+        return [segment for segment, _ in rows], rows[0][1]
+    # 빈 페이지: 문서가 없거나 남의 것(404)인지, 범위 밖이거나 세그먼트가 없는지 가린다.
     get_owned_document(session, user_id, document_id)
     total = session.scalar(
         select(func.count())
         .select_from(DocumentSegment)
         .where(DocumentSegment.document_id == document_id)
     )
-    items = session.scalars(
-        select(DocumentSegment)
-        .where(DocumentSegment.document_id == document_id)
-        .order_by(DocumentSegment.segment_index)
-        .limit(limit)
-        .offset(offset)
-    )
-    return list(items), total or 0
+    return [], total or 0
 
 
 def open_document_file(

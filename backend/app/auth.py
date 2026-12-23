@@ -93,14 +93,21 @@ def get_token_user(
 
 
 def get_current_user(
+    request: Request,
     token_user: Annotated[CurrentUser, Depends(get_token_user)],
     session: Annotated[Session, Depends(get_session)],
 ) -> CurrentUser:
     """토큰 사용자를 돌려주고, public.users에 행이 없으면 만든다(첫 인증 요청에서의 지연 생성).
 
+    확인한 사용자는 프로세스 메모리에 기억해 이후 요청에서는 DB를 거치지 않는다. 계정이 지워져도
+    서버를 다시 시작하기 전까지는 이 기억이 남는다.
+
     이미 있으면 아무것도 바꾸지 않으므로 반복 요청에도 중복이나 에러가 없다. DB 트리거 대신 여기서
     만드는 것은 Supabase가 아닌 Postgres에서도 같은 코드로 돌게 하기 위해서다.
     """
+    known_user_ids: set[uuid.UUID] = request.app.state.known_user_ids
+    if token_user.id in known_user_ids:
+        return token_user
     statement = (
         insert(User)
         # users.email은 NOT NULL이다. 이메일이 없는 토큰(전화번호 로그인 등)은 빈 문자열로 둔다.
@@ -115,4 +122,5 @@ def get_current_user(
         # 토큰이면 FK 위반이 나므로 인증 실패로 돌려준다.
         session.rollback()
         raise _unauthorized("User not found") from exc
+    known_user_ids.add(token_user.id)
     return token_user

@@ -29,6 +29,7 @@ export const idleTranslation = (overrides: Partial<FullTranslationController> = 
   segmentStatus: () => undefined,
   toggleAll: vi.fn(),
   toggleSegment: vi.fn(),
+  setOpen: vi.fn(),
   start: vi.fn(),
   refresh: vi.fn(),
   ...overrides,

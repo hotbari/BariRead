@@ -660,7 +660,10 @@ def test_review_before_due_and_repeated_review_are_409(
     again = review(api, alice, word_id, "GOOD")
     assert again.status_code == 409
     detail = api.client.get(f"{VOCABULARY}/{word_id}", headers=user_headers(alice)).json()
-    assert detail["next_review_at"] == first.json()["vocabulary"]["next_review_at"]
+    # 표기(UTC `Z`와 DB 시간대 오프셋)는 달라도 같은 시각이다.
+    assert datetime.fromisoformat(detail["next_review_at"]) == datetime.fromisoformat(
+        first.json()["vocabulary"]["next_review_at"]
+    )
     assert detail["review_step"] == 1
     count = db_rows(
         api, "SELECT count(*) FROM vocabulary_reviews WHERE vocabulary_id = %s", (word_id,)

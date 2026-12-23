@@ -11,6 +11,9 @@ vi.mock("@/lib/api/reviews", async (importOriginal) => ({
 // 홈의 다른 카드(학습 통계)는 이 파일의 대상이 아니므로 오류가 섞이지 않게 비워 둔다.
 vi.mock("@/components/home/stats-summary-card", () => ({ StatsSummaryCard: () => null }));
 
+// 홈의 최근 읽은 문서 카드는 이 파일의 대상이 아니므로 제목만 남기고 대체한다.
+vi.mock("@/components/home/recent-documents-card", () => ({ RecentDocumentsCard: () => <h2>최근 읽은 문서</h2> }));
+
 import HomePage from "@/app/(app)/page";
 
 beforeEach(() => getTodayReviews.mockReset());

@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.errors import FieldValueError, NotFoundError
-from app.models import ReadingSession
+from app.models import Document, ReadingSession
 from app.services.documents import get_owned_document
 
 
@@ -63,4 +63,18 @@ def get_last_position(
         )
         .order_by(ReadingSession.started_at.desc(), ReadingSession.id.desc())
         .limit(1)
+    )
+
+
+def list_recent_documents(session: Session, user_id: uuid.UUID, limit: int) -> list[Document]:
+    """독서 세션이 있는 본인 문서를 가장 최근에 읽기 시작한 순으로 돌려준다."""
+    return list(
+        session.scalars(
+            select(Document)
+            .join(ReadingSession, ReadingSession.document_id == Document.id)
+            .where(Document.user_id == user_id, ReadingSession.user_id == user_id)
+            .group_by(Document.id)
+            .order_by(func.max(ReadingSession.started_at).desc(), Document.id.desc())
+            .limit(limit)
+        )
     )

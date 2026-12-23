@@ -114,6 +114,9 @@ def test_list_by_document_is_in_reading_order_and_paged(
         ["river", "Farmers"],
     )
 
+    beyond = listed(api, alice, document_id=document_id, offset=10)
+    assert beyond == {"items": [], "total": 5}
+
     # 문서를 지정하지 않으면 본인 전체를 최근 저장순으로
     everything = listed(api, alice)
     assert everything["total"] == 6
