@@ -93,10 +93,9 @@ def list_annotations(
     """document_id가 있으면 그 문서의 주석을 읽는 순서로, 없으면 본인 전체를 최근 저장순으로."""
     conditions = [_owned(user_id)]
     if document_id is not None:
-        get_owned_document(session, user_id, document_id)
         conditions.append(Annotation.document_id == document_id)
-    total = session.scalar(select(func.count()).select_from(Annotation).where(*conditions)) or 0
-    query = select(Annotation).where(*conditions)
+    # 전체 개수를 본문 조회 한 번에 함께 한다(원격 DB에서 쿼리마다 왕복이 든다).
+    query = select(Annotation, func.count().over()).where(*conditions)
     if document_id is not None:
         # 세그먼트가 사라진(재처리) 주석은 뒤에 둔다.
         query = query.outerjoin(DocumentSegment, DocumentSegment.id == Annotation.segment_id)
@@ -108,8 +107,15 @@ def list_annotations(
         ]
     else:
         order = [Annotation.created_at.desc(), Annotation.id]
-    rows = session.scalars(query.order_by(*order).limit(limit).offset(offset))
-    return list(rows), total
+    rows = session.execute(query.order_by(*order).limit(limit).offset(offset)).all()
+    if rows:
+        # 주석이 있으면 본인 문서임이 _owned 조건으로 확인된다.
+        return [annotation for annotation, _ in rows], rows[0][1]
+    # 빈 페이지: 문서가 없거나 남의 것(404)인지, 범위 밖이거나 주석이 없는지 가린다.
+    if document_id is not None:
+        get_owned_document(session, user_id, document_id)
+    total = session.scalar(select(func.count()).select_from(Annotation).where(*conditions)) or 0
+    return [], total
 
 
 def get_annotation(session: Session, user_id: uuid.UUID, annotation_id: uuid.UUID) -> Annotation:

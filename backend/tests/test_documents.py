@@ -648,6 +648,17 @@ def test_segments_rejects_bad_pagination(api: Api, alice: uuid.UUID, params: dic
     assert response.status_code == 422
 
 
+def test_segments_of_other_users_document_are_404(
+    api: Api, alice: uuid.UUID, bob: uuid.UUID
+) -> None:
+    doc = upload(api, user_headers(alice)).json()
+    insert_segments(api, doc["id"], 3)
+    url = f"{DOCUMENTS}/{doc['id']}/segments"
+    assert api.client.get(url, headers=user_headers(bob)).status_code == 404
+    missing = f"{DOCUMENTS}/{uuid.uuid4()}/segments"
+    assert api.client.get(missing, headers=user_headers(alice)).status_code == 404
+
+
 def test_segments_of_document_without_segments(api: Api, alice: uuid.UUID) -> None:
     doc = register_url(api, user_headers(alice), "https://example.com/empty").json()
     response = api.client.get(f"{DOCUMENTS}/{doc['id']}/segments", headers=user_headers(alice))
