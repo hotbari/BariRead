@@ -77,7 +77,7 @@ def _personalized(tag: str) -> dict[str, object]:
 
 def _batch(tag: str, user: str) -> dict[str, object]:
     # 요청 메시지의 <paragraph index="N">마다 번역 하나를 돌려준다.
-    numbers = [int(number) for number in re.findall(r'<paragraph index="(\d+)">', user)]
+    numbers = [int(number) for number in re.findall(r'<paragraph index="(\d+)"[^>]*>', user)]
     return {"translations": [{"index": n, "translation": f"가짜 번역 {tag}-{n}"} for n in numbers]}
 
 

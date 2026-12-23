@@ -47,6 +47,11 @@ def _is_short(text: str) -> bool:
     return len(" ".join(text.split())) <= HEADING_MAX_CHARS
 
 
+def looks_like_heading(text: str) -> bool:
+    """짧고 문장 부호로 끝나지 않는 블록(제목·소제목일 수 있다)."""
+    return bool(text.strip()) and _is_short(text) and not _is_closed(text)
+
+
 def _join(head: str, tail: str) -> str:
     head = head.rstrip()
     # 블록 끝에서 하이픈으로 끊긴 단어는 하이픈을 지우고 잇는다.

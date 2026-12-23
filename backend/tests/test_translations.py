@@ -1071,6 +1071,20 @@ def test_short_paragraphs_are_translated_in_one_call(
     assert [t.rsplit("-", 1)[1] for t in translations] == ["1", "2", "3", "4", "5"]
 
 
+def test_batch_marks_heading_paragraphs(make_api: Callable[..., Api], alice: uuid.UUID) -> None:
+    # 짧고 문장 부호로 끝나지 않는 문단은 소제목으로 표시해, 뒤 문단 내용으로 풀어 쓰지 않게 한다.
+    api = make_api(full_translation_chunk_chars=1200)
+    texts = ["The 15 businesses that lost money", SHORT[0]]
+    document_id, _ = make_document(api, alice, texts)
+
+    api.client.post(FULL, headers=user_headers(alice), json={"document_id": document_id})
+
+    (call,) = batch_calls(provider(api))
+    assert f'<paragraph index="1" type="heading">{texts[0]}</paragraph>' in call.user
+    assert f'<paragraph index="2">{texts[1]}</paragraph>' in call.user
+    assert full_status(api, alice, document_id)["done"] == 2
+
+
 def test_batch_with_wrong_paragraph_numbers_falls_back_to_each_paragraph(
     make_api: Callable[..., Api], alice: uuid.UUID
 ) -> None:

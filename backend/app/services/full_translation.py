@@ -47,6 +47,7 @@ from app.ai.prompts import (
 from app.ai.provider import AIProvider
 from app.config import Settings
 from app.errors import AIDailyLimitError, ConflictError, FieldValueError, NotFoundError
+from app.extraction.merge import looks_like_heading
 from app.models import Document, DocumentSegment, FullTranslationJob
 from app.services.ai import generate
 from app.services.chunking import plan_chunks
@@ -401,7 +402,12 @@ def _translate_batch(
     segment_ids: list[uuid.UUID],
 ) -> SegmentOutcome:
     rows = session.execute(
-        select(DocumentSegment.id, DocumentSegment.segment_index, DocumentSegment.original_text)
+        select(
+            DocumentSegment.id,
+            DocumentSegment.segment_index,
+            DocumentSegment.original_text,
+            DocumentSegment.bold,
+        )
         .where(DocumentSegment.document_id == run.document_id, DocumentSegment.id.in_(segment_ids))
         .order_by(DocumentSegment.segment_index)
     ).all()
@@ -425,6 +431,11 @@ def _translate_batch(
         neighbors.get(first - 1),
         neighbors.get(last + 1),
         run.target_language,
+        headings=frozenset(
+            position
+            for position, row in enumerate(rows)
+            if row.bold or looks_like_heading(row.original_text)
+        ),
     )
     try:
         output = generate(
