@@ -4,11 +4,12 @@ import { Pencil, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 
+import { PdfFallbackGuide } from "@/components/documents/pdf-fallback-guide";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { deleteDocument, updateDocument, type DocumentRead } from "@/lib/api/documents";
-import { formatDate, STATUS_LABELS, TYPE_LABELS } from "@/lib/document-display";
+import { describeFailure, formatDate, STATUS_LABELS, TYPE_LABELS } from "@/lib/document-display";
 
 type Mode = "view" | "edit" | "confirm-delete";
 
@@ -18,15 +19,19 @@ export function DocumentRow({
   document,
   onUpdated,
   onDeleted,
+  onCreated,
 }: {
   document: DocumentRead;
   onUpdated: (document: DocumentRead) => void;
   onDeleted: (id: string) => void;
+  /** 실패한 웹 문서 대신 PDF를 올렸을 때 */
+  onCreated: (document: DocumentRead) => void;
 }) {
   const [mode, setMode] = useState<Mode>("view");
   const [title, setTitle] = useState(document.title);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const failure = document.status === "FAILED" ? describeFailure(document.failure_code) : null;
 
   function changeMode(next: Mode) {
     setMode(next);
@@ -108,6 +113,13 @@ export function DocumentRow({
         <span>{formatDate(document.created_at)}</span>
         {document.author && <span className="[overflow-wrap:anywhere]">· {document.author}</span>}
       </div>
+
+      {failure && (
+        <>
+          <p className="text-sm text-destructive">{failure.reason}</p>
+          {failure.pdfFallback && <PdfFallbackGuide onCreated={onCreated} />}
+        </>
+      )}
 
       {mode === "confirm-delete" ? (
         <div className="flex flex-col gap-2 rounded-lg bg-muted p-3 sm:flex-row sm:items-center">
