@@ -1,7 +1,12 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const api = vi.hoisted(() => ({ listSegments: vi.fn() }));
+const api = vi.hoisted(() => ({ listSegments: vi.fn(), createPdfDocument: vi.fn() }));
+const router = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  useRouter: () => router,
+}));
 vi.mock("@/lib/api/documents", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/documents")>()),
   ...api,
@@ -103,6 +108,23 @@ describe("WebReader", () => {
 
     expect(await screen.findByText(message)).toBeTruthy();
     expect(screen.getByRole("link", { name: "원본 페이지 열기" }).getAttribute("href")).toBe("https://example.com/a");
+  });
+
+  it("사이트가 수집을 막아 실패한 문서는 사유와 PDF 안내를 보이고, PDF를 올리면 새 문서로 옮긴다", async () => {
+    api.listSegments.mockResolvedValue({ items: [], total: 0 });
+    api.createPdfDocument.mockResolvedValue({ ...document_(), id: "p1", document_type: "PDF" });
+
+    render(<WebReader document={document_({ status: "FAILED", failure_code: "ROBOTS_DISALLOWED" })} progress={progressOf()} />);
+
+    expect(await screen.findByText("이 사이트는 자동으로 글을 가져가는 것을 막고 있습니다.")).toBeTruthy();
+    const guide = screen.getByRole("region", { name: "PDF로 저장해 읽기" });
+    const file = new File(["%PDF-1.4"], "a.pdf", { type: "application/pdf" });
+    await act(async () => {
+      fireEvent.change(guide.querySelector('input[type="file"]')!, { target: { files: [file] } });
+    });
+
+    expect(api.createPdfDocument).toHaveBeenCalledWith(file);
+    expect(router.push).toHaveBeenCalledWith("/documents/p1");
   });
 
   it("알 수 없는 status라도 빈 상태로 깨지지 않는다", async () => {

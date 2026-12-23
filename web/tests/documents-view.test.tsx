@@ -336,3 +336,64 @@ describe("삭제와 제목 수정", () => {
     expect(screen.getByRole("link", { name: "Moby Dick" })).toBeTruthy();
   });
 });
+
+describe("분석 실패 안내", () => {
+  const robots = doc({
+    id: "w1",
+    title: "An X Article",
+    document_type: "WEB",
+    source_url: "https://x.com/a/article/1",
+    status: "FAILED",
+    failure_code: "ROBOTS_DISALLOWED",
+    failure_message: "robots",
+  });
+
+  it("사이트가 수집을 막아 실패하면 사유와 PDF 안내를 보이고, 그 자리에서 PDF를 올리면 목록 맨 위에 추가한다", async () => {
+    api.listDocuments.mockResolvedValue([robots]);
+    api.createPdfDocument.mockResolvedValue(doc({ id: "p1", title: "Saved Article" }));
+    const user = userEvent.setup();
+    render(<DocumentsView />);
+
+    const row = (await screen.findByRole("link", { name: "An X Article" })).closest("li")!;
+    expect(within(row).getByText("이 사이트는 자동으로 글을 가져가는 것을 막고 있습니다.")).toBeTruthy();
+    const guide = within(row).getByRole("region", { name: "PDF로 저장해 읽기" });
+    expect(within(guide).getByText("저장 방법 보기")).toBeTruthy();
+
+    const file = pdfFile();
+    await user.upload(guide.querySelector('input[type="file"]') as HTMLInputElement, file);
+
+    expect(api.createPdfDocument).toHaveBeenCalledWith(file);
+    const items = await screen.findAllByRole("listitem");
+    expect(within(items[0]).getByRole("link", { name: "Saved Article" })).toBeTruthy();
+  });
+
+  it("PDF로도 해결되지 않는 실패에는 사유만 보이고 PDF 안내는 없다", async () => {
+    api.listDocuments.mockResolvedValue([{ ...robots, failure_code: "URL_BLOCKED" }]);
+    render(<DocumentsView />);
+
+    const row = (await screen.findByRole("link", { name: "An X Article" })).closest("li")!;
+    expect(within(row).getByText("내부망 주소처럼 가져올 수 없는 주소입니다.")).toBeTruthy();
+    expect(within(row).queryByRole("region", { name: "PDF로 저장해 읽기" })).toBeNull();
+  });
+
+  it("사유 코드가 없거나 모르는 코드면 일반 문구를 보인다", async () => {
+    api.listDocuments.mockResolvedValue([{ ...robots, failure_code: "SOMETHING_NEW" }]);
+    render(<DocumentsView />);
+
+    const row = (await screen.findByRole("link", { name: "An X Article" })).closest("li")!;
+    expect(within(row).getByText("문서 분석에 실패했습니다. 삭제한 뒤 다시 등록해 주세요.")).toBeTruthy();
+  });
+
+  it("안내에서 올린 PDF가 너무 크면 그 자리에 오류를 보인다", async () => {
+    api.listDocuments.mockResolvedValue([robots]);
+    api.createPdfDocument.mockRejectedValue(new FileTooLargeError({}));
+    const user = userEvent.setup();
+    render(<DocumentsView />);
+
+    const row = (await screen.findByRole("link", { name: "An X Article" })).closest("li")!;
+    const guide = within(row).getByRole("region", { name: "PDF로 저장해 읽기" });
+    await user.upload(guide.querySelector('input[type="file"]') as HTMLInputElement, pdfFile());
+
+    expect((await within(guide).findByRole("alert")).textContent).toContain("파일이 너무 큽니다");
+  });
+});

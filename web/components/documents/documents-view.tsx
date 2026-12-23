@@ -87,6 +87,7 @@ export function DocumentsView() {
                 document={document}
                 onUpdated={handleUpdated}
                 onDeleted={handleDeleted}
+                onCreated={handleCreated}
               />
             ))}
           </ul>

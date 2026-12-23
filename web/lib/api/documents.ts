@@ -12,6 +12,9 @@ export interface DocumentRead {
   source_language: string | null;
   status: DocumentStatus;
   created_at: string;
+  /** FAILED일 때 실패 사유 코드(백엔드 `app.extraction.FailureCode`). 그 밖의 상태에서는 null */
+  failure_code?: string | null;
+  failure_message?: string | null;
 }
 
 export interface DocumentMeta {
