@@ -246,6 +246,21 @@ def test_merge_blocks_does_not_join_headings_or_capitalized_blocks() -> None:
     assert merge_blocks(blocks) == blocks
 
 
+def test_merge_blocks_joins_short_lines_only_when_next_block_ends_sentence() -> None:
+    # 짧은 줄로 나뉜 문장은 잇고, 제목 뒤 작성자 이름처럼 끝나지 않는 블록은 잇지 않는다.
+    blocks = [
+        "How people will make money with AI in 2027",
+        "draven",
+        "where I've worked, which businesses I know",
+        "from the inside, and what I do well.",
+    ]
+    assert merge_blocks(blocks) == [
+        "How people will make money with AI in 2027",
+        "draven",
+        "where I've worked, which businesses I know from the inside, and what I do well.",
+    ]
+
+
 def test_merge_blocks_does_not_join_after_sentence_end_or_before_capital() -> None:
     blocks = [
         "This paragraph is complete and long enough to be a real paragraph here.",
