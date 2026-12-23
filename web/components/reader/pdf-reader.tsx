@@ -4,9 +4,10 @@ import "pdfjs-dist/web/pdf_viewer.css";
 
 import { ChevronLeft, ChevronRight, Languages } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 
 import { ReadingFooter } from "@/components/reader/reading-footer";
-import { SegmentTranslation } from "@/components/reader/segment-translation";
+import { PageTranslations } from "@/components/reader/page-translations";
 import { SelectionActions } from "@/components/reader/selection-actions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -36,15 +37,17 @@ interface PdfReaderProps {
   analysis: AnalysisController;
   translation: FullTranslationController;
   notes: ReaderNotes;
+  /** 있으면 문단 번역을 페이지 아래 대신 이 요소(PC 우측 패널)에 그린다. */
+  translationSlot?: HTMLElement | null;
 }
 
 /**
  * PDF 원본(`/file`)을 PDF.js로 한 페이지씩 그린다. 캔버스 위에 텍스트 레이어를 얹어 글자를 선택할 수 있다.
  * 위치는 페이지 번호로 저장·복원한다. 선택한 글은 그 페이지의 세그먼트에서 찾아 분석 패널로 보내거나 하이라이트·메모로 저장하고,
- * 저장한 주석은 텍스트 레이어에서 선택 원문을 찾아 칠한다. 문단 번역은 페이지 아래의 문단 목록에 보여 준다(PDF는 캔버스라 문단 사이에 끼울 수 없다).
+ * 저장한 주석은 텍스트 레이어에서 선택 원문을 찾아 칠한다. 문단 번역은 PDF가 캔버스라 문단 사이에 끼울 수 없어 목록으로 보여 준다(모바일은 페이지 아래, PC는 우측 패널).
  * 메모 목록에서 넘어왔으면 저장된 페이지 대신 그 주석이 있는 페이지에서 시작한다.
  */
-export function PdfReader({ document: doc, progress, segments, analysis, translation, notes }: PdfReaderProps) {
+export function PdfReader({ document: doc, progress, segments, analysis, translation, notes, translationSlot }: PdfReaderProps) {
   const [state, setState] = useState<LoadState>({ phase: "loading" });
   const [page, setPage] = useState<number | null>(null);
   const [width, setWidth] = useState(0);
@@ -263,17 +266,12 @@ export function PdfReader({ document: doc, progress, segments, analysis, transla
       </div>
       {selection && <SelectionActions selection={selection} analysis={analysis} notes={notes} dismiss={dismiss} />}
       {pageSegments.length > 0 &&
-        (translation.showAll || pageSegments.some((segment) => segment.translation || translation.isOpen(segment.id))) && (
-        <section aria-label="이 페이지의 문단 번역" className="mt-4 flex flex-col gap-4 pb-8">
-          <h2 className="text-sm font-semibold">이 페이지의 문단 번역</h2>
-          {pageSegments.map((segment) => (
-            <div key={segment.id} className="flex flex-col gap-2">
-              <p className="line-clamp-4 text-sm text-muted-foreground [overflow-wrap:anywhere]">{segment.original_text}</p>
-              <SegmentTranslation segment={segment} translation={translation} />
-            </div>
-          ))}
-        </section>
-      )}
+        (translation.showAll || pageSegments.some((segment) => segment.translation || translation.isOpen(segment.id))) &&
+        (translationSlot ? (
+          createPortal(<PageTranslations segments={pageSegments} translation={translation} />, translationSlot)
+        ) : (
+          <PageTranslations segments={pageSegments} translation={translation} className="mt-4 pb-8" />
+        ))}
       <ReadingFooter percent={page / numPages}>
         <div className="flex items-center gap-2">
           <Button
