@@ -184,6 +184,8 @@ def _save_result(session: Session, claim: Claim, extracted: ExtractedDocument) -
             original_text=draft.original_text,
             start_offset=draft.start_offset,
             end_offset=draft.end_offset,
+            bold=draft.bold,
+            italic=draft.italic,
         )
         for draft in segmented.segments
     )

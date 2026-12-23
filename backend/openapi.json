@@ -3954,6 +3954,14 @@
               }
             ],
             "title": "End Offset"
+          },
+          "bold": {
+            "type": "boolean",
+            "title": "Bold"
+          },
+          "italic": {
+            "type": "boolean",
+            "title": "Italic"
           }
         },
         "type": "object",
@@ -3964,7 +3972,9 @@
           "original_text",
           "translation",
           "start_offset",
-          "end_offset"
+          "end_offset",
+          "bold",
+          "italic"
         ],
         "title": "SegmentRead"
       },

@@ -36,11 +36,13 @@ from app.extraction import (
     normalize_metadata,
     normalize_text,
 )
-from app.extraction.merge import merge_blocks
+from app.extraction.merge import merge_block_groups
 
 # 줄 끝 하이픈으로 나뉜 단어를 잇고, 페이지 밖으로 잘린 글자는 버린다. 합자(ﬁ 등)는 풀어 쓴다.
 TEXT_FLAGS = pymupdf.TEXT_DEHYPHENATE | pymupdf.TEXT_MEDIABOX_CLIP
 TEXT_BLOCK = 0
+# 블록 글자(공백 제외) 중 이 비율 이상이 굵게·기울임이면 그 문단을 굵게·기울임으로 본다.
+STYLE_RATIO = 0.8
 TOO_LARGE_MESSAGE = "PDF가 너무 크거나 복잡해 본문을 추출하지 않았다"
 # 콘텐츠 스트림 토큰(PDF 32000-1 7.2). 리터럴 문자열은 `(`만 잡고 _skip_string이 건너뛴다.
 # PDF 공백 문자(실제 바이트. 정규식 문자 클래스에도 그대로 넣는다)
@@ -246,6 +248,27 @@ def _page_content_bytes(document: pymupdf.Document, page: pymupdf.Page, budget: 
     return size_of(content, names.get(0, {}))
 
 
+def _block_styles(page: pymupdf.Page) -> dict[int, tuple[int, int, int]]:
+    """블록 번호별 (공백 제외 글자 수, 그중 굵은 글자 수, 기울인 글자 수).
+
+    "blocks"와 같은 플래그로 읽으므로 블록 번호가 같다. 굵게·기울임은 PyMuPDF가 글꼴에서 읽은
+    span 플래그를 따른다(글꼴에 정보가 없으면 둘 다 0이다).
+    """
+    styles: dict[int, tuple[int, int, int]] = {}
+    for block in page.get_text("dict", flags=TEXT_FLAGS)["blocks"]:
+        total = bold = italic = 0
+        for line in block.get("lines", []):
+            for span in line["spans"]:
+                count = sum(1 for char in span["text"] if not char.isspace())
+                total += count
+                if span["flags"] & pymupdf.TEXT_FONT_BOLD:
+                    bold += count
+                if span["flags"] & pymupdf.TEXT_FONT_ITALIC:
+                    italic += count
+        styles[block["number"]] = (total, bold, italic)
+    return styles
+
+
 def _extract_pdf(data: bytes, limits: PdfLimits) -> ExtractedDocument:
     try:
         document = pymupdf.open(stream=data, filetype="pdf")
@@ -266,16 +289,25 @@ def _extract_pdf(data: bytes, limits: PdfLimits) -> ExtractedDocument:
                     limits.page_content_bytes
                 ):
                     raise _too_large()
-                texts = [
-                    block[4]
+                blocks = [
+                    block
                     for block in page.get_text("blocks", flags=TEXT_FLAGS)
                     if block[6] == TEXT_BLOCK and normalize_text(block[4])
                 ]
+                texts = [block[4] for block in blocks]
                 chars += sum(len(text) for text in texts)
-                paragraphs.extend(
-                    Paragraph(text=text, page_number=page.number + 1)
-                    for text in merge_blocks(texts)
-                )
+                styles = _block_styles(page)
+                for text, numbers in merge_block_groups(texts):
+                    counts = [styles.get(blocks[number][5], (0, 0, 0)) for number in numbers]
+                    total = sum(count[0] for count in counts)
+                    paragraphs.append(
+                        Paragraph(
+                            text=text,
+                            page_number=page.number + 1,
+                            bold=total > 0 and sum(c[1] for c in counts) >= STYLE_RATIO * total,
+                            italic=total > 0 and sum(c[2] for c in counts) >= STYLE_RATIO * total,
+                        )
+                    )
                 if chars > limits.max_text_chars:
                     raise _too_large()
         except (pymupdf.FileDataError, RuntimeError) as exc:

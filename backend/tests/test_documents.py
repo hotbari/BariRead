@@ -626,6 +626,8 @@ def test_segments_in_order_with_pagination(api: Api, alice: uuid.UUID) -> None:
         "translation": None,
         "start_offset": 0,
         "end_offset": 9,
+        "bold": False,
+        "italic": False,
     }
 
     page = api.client.get(url, headers=headers, params={"limit": 2, "offset": 2}).json()

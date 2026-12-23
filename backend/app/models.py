@@ -170,6 +170,9 @@ class DocumentSegment(Base):
     # 전체 번역 상태(DONE·FAILED, 대기는 NULL)와 실패 코드. translation은 DONE일 때의 번역문이다.
     translation_status: Mapped[str | None] = mapped_column(String(16))
     translation_failure_code: Mapped[str | None] = mapped_column(String(32))
+    # 문단 글자 대부분이 굵게·기울임인가(PDF 추출만 채운다). 번역문을 같은 서식으로 보여 준다.
+    bold: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    italic: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
 
     __table_args__ = (
         # 문서 내 순서는 유일하며, 이 제약의 인덱스가 document_id 조회도 맡는다.

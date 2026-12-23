@@ -49,6 +49,9 @@ class ExtractionError(Exception):
 class Paragraph:
     text: str
     page_number: int | None = None
+    # 문단 글자 대부분이 굵게·기울임인가(PDF만 채운다). 번역문을 같은 서식으로 보여 줄 때 쓴다.
+    bold: bool = False
+    italic: bool = False
 
 
 @dataclass
@@ -66,6 +69,8 @@ class SegmentDraft:
     original_text: str
     start_offset: int
     end_offset: int
+    bold: bool = False
+    italic: bool = False
 
 
 @dataclass
@@ -115,6 +120,8 @@ def segment_paragraphs(paragraphs: list[Paragraph]) -> SegmentedText:
                 original_text=text,
                 start_offset=offset,
                 end_offset=offset + len(text),
+                bold=paragraph.bold,
+                italic=paragraph.italic,
             )
         )
         content_parts.append(text)

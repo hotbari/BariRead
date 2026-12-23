@@ -57,28 +57,35 @@ def _join(head: str, tail: str) -> str:
 
 def merge_blocks(blocks: list[str]) -> list[str]:
     """한 페이지의 블록 텍스트 목록을 이어 붙인 문단 목록으로 바꾼다."""
-    merged: list[str] = []
-    deferred: list[str] = []
+    return [text for text, _ in merge_block_groups(blocks)]
+
+
+def merge_block_groups(blocks: list[str]) -> list[tuple[str, list[int]]]:
+    """merge_blocks와 같되, 문단마다 이어 붙인 원래 블록의 번호(blocks의 위치)도 함께 돌려준다."""
+    merged: list[tuple[str, list[int]]] = []
+    deferred: list[tuple[str, list[int]]] = []
     pending: int | None = None
-    for raw in blocks:
+    for number, raw in enumerate(blocks):
         block = _dehyphenate(raw)
         if _NOISE.match(block):
-            deferred.append(block)
+            deferred.append((block, [number]))
             continue
         if (
             pending is not None
             and _starts_lowercase(block)
-            and len(merged[pending]) + len(block) + 1 <= MAX_MERGED_CHARS
-            and (not _is_short(merged[pending]) or _is_closed(block))
+            and len(merged[pending][0]) + len(block) + 1 <= MAX_MERGED_CHARS
+            and (not _is_short(merged[pending][0]) or _is_closed(block))
         ):
-            merged[pending] = _join(merged[pending], block)
+            text, numbers = merged[pending]
+            merged[pending] = (_join(text, block), [*numbers, number])
         else:
             merged.extend(deferred)
             deferred = []
-            merged.append(block)
+            merged.append((block, [number]))
             pending = len(merged) - 1
         # 문장 부호로 끝나지 않았으면 뒤 블록이 이어질 수 있다.
-        if not merged[pending].strip() or _is_closed(merged[pending]):
+        text = merged[pending][0]
+        if not text.strip() or _is_closed(text):
             merged.extend(deferred)
             deferred = []
             pending = None

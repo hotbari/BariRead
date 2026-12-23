@@ -9,7 +9,7 @@ import pytest
 
 from app.extraction import ExtractionError, Paragraph, normalize_text, segment_paragraphs
 from app.extraction.fetch import FetchedPage
-from app.extraction.merge import merge_blocks
+from app.extraction.merge import merge_block_groups, merge_blocks
 from app.extraction.pdf import PdfLimits, _extract_pdf, extract_pdf
 from app.extraction.web import extract_html
 from tests import local_site, pdfs
@@ -52,6 +52,17 @@ def test_extract_pdf_returns_paragraphs_per_page_and_metadata() -> None:
     ]
     assert extracted.title == pdfs.SAMPLE_TITLE
     assert extracted.author == pdfs.SAMPLE_AUTHOR
+
+
+def test_extract_pdf_marks_bold_and_italic_paragraphs() -> None:
+    extracted = extract_pdf(pdfs.styled_pdf())
+    assert [(p.bold, p.italic) for p in extracted.paragraphs] == [
+        (True, False),
+        (False, True),
+        (False, False),
+    ]
+    segments = segment_paragraphs(extracted.paragraphs).segments
+    assert [(s.bold, s.italic) for s in segments] == [(True, False), (False, True), (False, False)]
 
 
 def test_extract_pdf_without_metadata() -> None:
@@ -268,6 +279,23 @@ def test_merge_blocks_does_not_join_after_sentence_end_or_before_capital() -> No
         "Next Para opens long enough without a period but starts with a capital letter",
     ]
     assert merge_blocks(blocks) == blocks
+
+
+def test_merge_block_groups_returns_source_block_numbers() -> None:
+    blocks = [
+        "The method was evaluated on three benchmarks and compared with",
+        "*Footnote.",
+        "two strong baselines.",
+        "Next paragraph.",
+    ]
+    assert merge_block_groups(blocks) == [
+        (
+            "The method was evaluated on three benchmarks and compared with two strong baselines.",
+            [0, 2],
+        ),
+        ("*Footnote.", [1]),
+        ("Next paragraph.", [3]),
+    ]
 
 
 def test_merge_blocks_respects_length_limit() -> None:
