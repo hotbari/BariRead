@@ -9,6 +9,7 @@ import pytest
 
 from app.extraction import ExtractionError, Paragraph, normalize_text, segment_paragraphs
 from app.extraction.fetch import FetchedPage
+from app.extraction.merge import merge_blocks
 from app.extraction.pdf import PdfLimits, _extract_pdf, extract_pdf
 from app.extraction.web import extract_html
 from tests import local_site, pdfs
@@ -189,3 +190,72 @@ def test_extract_html_without_article_is_web_no_content() -> None:
     with pytest.raises(ExtractionError) as info:
         extract_html(page("<html><head><title>x</title></head><body></body></html>"))
     assert info.value.code == "WEB_NO_CONTENT"
+
+
+def test_merge_blocks_joins_split_paragraph_and_removes_line_end_hyphen() -> None:
+    blocks = [
+        "turn can now handle contexts (Chen et al.,\n2023), though they suffer from a\n",
+        "problem. Therefore, retriev-\ning precise information is important and so on and so on.",
+    ]
+    assert merge_blocks(blocks) == [
+        "turn can now handle contexts (Chen et al.,\n2023), though they suffer from a problem. "
+        "Therefore, retrieving precise information is important and so on and so on."
+    ]
+
+
+def test_merge_blocks_joins_word_hyphenated_at_block_end() -> None:
+    blocks = [
+        "Further sub-sections discuss the organization of each topic and a line is sub-\n",
+        "sections.",
+    ]
+    assert merge_blocks(blocks) == [
+        "Further sub-sections discuss the organization of each topic and a line is subsections."
+    ]
+
+
+def test_merge_blocks_keeps_hyphen_before_uppercase() -> None:
+    assert merge_blocks(["We fine-tune a pre-\nBERT model."]) == [
+        "We fine-tune a pre-\nBERT model."
+    ]
+
+
+def test_merge_blocks_defers_footnote_and_stamp_until_paragraph_ends() -> None:
+    blocks = [
+        "The burgeoning interest in retrieval augmented generation has led to studies where models",
+        "*Work done while at IBM.",
+        "arXiv:2609.03874v2 [cs.AI] 13 Oct 2026",
+        "can now handle large contexts and long inputs without any trouble at all.",
+        "In this work, we address the limitation.",
+    ]
+    assert merge_blocks(blocks) == [
+        "The burgeoning interest in retrieval augmented generation has led to studies where models "
+        "can now handle large contexts and long inputs without any trouble at all.",
+        "*Work done while at IBM.",
+        "arXiv:2609.03874v2 [cs.AI] 13 Oct 2026",
+        "In this work, we address the limitation.",
+    ]
+
+
+def test_merge_blocks_does_not_join_headings_or_capitalized_blocks() -> None:
+    blocks = [
+        "1 Introduction",
+        "the next block starts in lowercase but follows a heading",
+        "Abstract",
+        "Retrieval is key.",
+    ]
+    assert merge_blocks(blocks) == blocks
+
+
+def test_merge_blocks_does_not_join_after_sentence_end_or_before_capital() -> None:
+    blocks = [
+        "This paragraph is complete and long enough to be a real paragraph here.",
+        "and this starts lowercase",
+        "Next Para opens long enough without a period but starts with a capital letter",
+    ]
+    assert merge_blocks(blocks) == blocks
+
+
+def test_merge_blocks_respects_length_limit() -> None:
+    first = "a " * 700 + "open end of the paragraph"
+    second = "continues here " * 10
+    assert merge_blocks([first, second]) == [first, second]

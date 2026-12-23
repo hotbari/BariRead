@@ -6,8 +6,11 @@
 - 이미 DONE인 문단은 번역하지 않는다(캐시). 기본 요청은 대기(NULL) 문단만, retry_failed는 실패
   문단만, segment_ids는 그중 DONE이 아닌 문단만 번역한다. 목표 언어를 바꾸면 이전 번역을 모두
   지우고 대기로 되돌린다(document_segments.translation은 언어 하나만 담는다).
-- 문단마다 app/services/ai.py generate로 동시 호출 자리·일일 한도 안에서 공급자를 부르고, 결과를
-  그 문단에 바로 커밋한다. 끝난 문단은 뒤의 실패·중단과 상관없이 남는다.
+- 이어진 짧은 문단은 app/services/chunking.py가 길이 범위 안에서 묶어 한 번에 번역하고(문단마다
+  호출하면 호출마다 반복되는 지시문 때문에 입력 토큰과 일일 한도를 헛되이 쓴다), 문단별 번역을 각
+  문단에 따로 저장한다. 묶음의 응답이 입력과 맞지 않으면 그 묶음은 문단마다 따로 번역한다.
+- 문단(묶음)마다 app/services/ai.py generate로 동시 호출 자리·일일 한도 안에서 공급자를 부르고,
+  결과를 그 문단에 바로 커밋한다. 끝난 문단은 뒤의 실패·중단과 상관없이 남는다.
 - 문단 실패(거부, 검증 실패, 일시 오류 등)는 그 문단만 FAILED와 사유 코드로 두고 나머지를 계속한다.
   일시 오류(AI_UNAVAILABLE·AI_TIMEOUT·AI_PROVIDER_ERROR·INTERNAL_ERROR)가 연달아
   MAX_CONSECUTIVE_FAILURES번 나면 공급자 장애로 보고 그 사유로 멈춘다(PAUSED).
@@ -35,14 +38,18 @@ from app.ai.errors import AIBusyError, AIError, AIInvalidResponseError, AIRefuse
 from app.ai.gate import AIGate
 from app.ai.prompts import (
     PARAGRAPH_TRANSLATION_PROMPT,
+    BatchTranslationOutput,
     TranslationOutput,
+    build_batch_translation_request,
     build_translation_request,
+    check_batch_output,
 )
 from app.ai.provider import AIProvider
 from app.config import Settings
 from app.errors import AIDailyLimitError, ConflictError, FieldValueError, NotFoundError
 from app.models import Document, DocumentSegment, FullTranslationJob
 from app.services.ai import generate
+from app.services.chunking import plan_chunks
 
 logger = logging.getLogger(__name__)
 
@@ -354,28 +361,185 @@ def _translate_segment(
                 return SegmentOutcome(failure_code=INTERNAL_ERROR, transient=True)
 
 
+def _fail_group(
+    session: Session, run: Run, segment_ids: list[uuid.UUID], failure_code: str
+) -> SegmentOutcome:
+    """묶음의 문단을 모두 같은 일시 오류로 실패 처리한다. 연속 실패로는 한 번만 센다."""
+    outcome = SegmentOutcome(failure_code=failure_code, transient=True)
+    for segment_id in segment_ids:
+        saved = _save_segment(session, run, segment_id, failure_code=failure_code, transient=True)
+        if saved.stop is not None:
+            return saved
+    return outcome
+
+
+def _translate_each(
+    session: Session,
+    provider: AIProvider,
+    gate: AIGate,
+    settings: Settings,
+    run: Run,
+    segment_ids: list[uuid.UUID],
+) -> SegmentOutcome:
+    """묶음 번역이 맞지 않을 때 문단마다 따로 번역한다. 중단 사유가 생기면 거기서 멈춘다."""
+    outcome = SegmentOutcome()
+    for segment_id in segment_ids:
+        one = _translate(session, provider, gate, settings, run, segment_id)
+        if one.stop is not None:
+            return one
+        if one.transient:
+            outcome = one
+    return outcome
+
+
+def _translate_batch(
+    session: Session,
+    provider: AIProvider,
+    gate: AIGate,
+    settings: Settings,
+    run: Run,
+    segment_ids: list[uuid.UUID],
+) -> SegmentOutcome:
+    rows = session.execute(
+        select(DocumentSegment.id, DocumentSegment.segment_index, DocumentSegment.original_text)
+        .where(DocumentSegment.document_id == run.document_id, DocumentSegment.id.in_(segment_ids))
+        .order_by(DocumentSegment.segment_index)
+    ).all()
+    if len(rows) != len(segment_ids):
+        # 처리 도중 문서를 재처리해 세그먼트가 바뀌었다.
+        return SegmentOutcome()
+    first, last = rows[0].segment_index, rows[-1].segment_index
+    neighbors = {
+        neighbor_index: neighbor_text
+        for neighbor_index, neighbor_text in session.execute(
+            select(DocumentSegment.segment_index, DocumentSegment.original_text).where(
+                DocumentSegment.document_id == run.document_id,
+                DocumentSegment.segment_index.in_([first - 1, last + 1]),
+            )
+        )
+    }
+    # 공급자를 부르는 동안 트랜잭션을 열어 두지 않는다.
+    session.rollback()
+    request = build_batch_translation_request(
+        [row.original_text for row in rows],
+        neighbors.get(first - 1),
+        neighbors.get(last + 1),
+        run.target_language,
+    )
+    try:
+        output = generate(
+            session,
+            provider,
+            gate,
+            user_id=run.user_id,
+            request=request,
+            daily_limit=settings.ai_daily_request_limit,
+            no_response_allowance=settings.ai_daily_no_response_allowance,
+            wait_seconds=SLOT_WAIT_SECONDS,
+            background=True,
+            check=lambda out: check_batch_output(out, len(rows)),
+        )
+    except AIDailyLimitError as exc:
+        return SegmentOutcome(stop=Stop("AI_DAILY_LIMIT", exc.resets_at))
+    except AIBusyError as exc:
+        return SegmentOutcome(stop=Stop(exc.code))
+    except SEGMENT_SPECIFIC_ERRORS:
+        # 거부되었거나 문단 번호가 맞지 않는 응답: 문단마다 따로 해 어느 문단 탓인지 가른다.
+        return _translate_each(session, provider, gate, settings, run, [row.id for row in rows])
+    except AIError as exc:
+        return _fail_group(session, run, [row.id for row in rows], exc.code)
+    assert isinstance(output, BatchTranslationOutput)
+    translations = {item.index: item.translation for item in output.translations}
+    for number, row in enumerate(rows, start=1):
+        saved = _save_segment(session, run, row.id, translation=translations[number])
+        if saved.stop is not None:
+            return saved
+    return SegmentOutcome()
+
+
+def _translate_group(
+    engine: Engine,
+    provider: AIProvider,
+    gate: AIGate,
+    settings: Settings,
+    run: Run,
+    segment_ids: list[uuid.UUID],
+) -> SegmentOutcome:
+    """이어진 문단 묶음을 한 번에 번역해 저장한다. 예외를 밖으로 던지지 않는다."""
+    with Session(engine) as session:
+        try:
+            return _translate_batch(session, provider, gate, settings, run, segment_ids)
+        except Exception:
+            logger.exception("문서 %s 세그먼트 묶음 번역 중 예외", run.document_id)
+            session.rollback()
+            try:
+                return _fail_group(session, run, segment_ids, INTERNAL_ERROR)
+            except Exception:
+                logger.exception("세그먼트 묶음의 실패 상태를 저장하지 못했다")
+                session.rollback()
+                return SegmentOutcome(failure_code=INTERNAL_ERROR, transient=True)
+
+
+def _plan_units(engine: Engine, settings: Settings, run: Run) -> list[list[uuid.UUID]]:
+    """번역할 세그먼트를 한 번에 번역할 묶음으로 나눈다(묶음 하나가 AI 호출 한 번)."""
+    with Session(engine) as session:
+        known = {
+            segment_id: (index, length)
+            for segment_id, index, length in session.execute(
+                select(
+                    DocumentSegment.id,
+                    DocumentSegment.segment_index,
+                    func.char_length(DocumentSegment.original_text),
+                ).where(
+                    DocumentSegment.document_id == run.document_id,
+                    DocumentSegment.id.in_(run.segment_ids),
+                )
+            )
+        }
+    # 재처리로 사라진 세그먼트는 이어지지 않는 문단으로 두어 혼자 번역 단계로 보낸다.
+    items = [
+        known.get(segment_id, (-1 - position, 0))
+        for position, segment_id in enumerate(run.segment_ids)
+    ]
+    return [
+        [run.segment_ids[position] for position in chunk]
+        for chunk in plan_chunks(items, settings.full_translation_chunk_chars)
+    ]
+
+
+def _translate_unit(
+    engine: Engine,
+    provider: AIProvider,
+    gate: AIGate,
+    settings: Settings,
+    run: Run,
+    segment_ids: list[uuid.UUID],
+) -> SegmentOutcome:
+    if len(segment_ids) == 1:
+        return _translate_segment(engine, provider, gate, settings, run, segment_ids[0])
+    return _translate_group(engine, provider, gate, settings, run, segment_ids)
+
+
 def _translate_all(
     engine: Engine, provider: AIProvider, gate: AIGate, settings: Settings, run: Run
 ) -> Stop | None:
-    """세그먼트를 순서대로, 동시에 최대 FULL_TRANSLATION_CONCURRENCY개씩 번역한다.
+    """세그먼트 묶음을 순서대로, 동시에 최대 FULL_TRANSLATION_CONCURRENCY개씩 번역한다.
 
-    중단 사유가 생기면 새 문단을 시작하지 않고 이미 시작한 문단만 마친 뒤 그 사유를 돌려준다.
+    중단 사유가 생기면 새 묶음을 시작하지 않고 이미 시작한 묶음만 마친 뒤 그 사유를 돌려준다.
     """
     concurrency = settings.full_translation_concurrency
-    remaining = iter(run.segment_ids)
+    remaining = iter(_plan_units(engine, settings, run))
     stop: Stop | None = None
     failures_in_row = 0
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
         running: set[Future[SegmentOutcome]] = set()
         while True:
             while stop is None and len(running) < concurrency:
-                segment_id = next(remaining, None)
-                if segment_id is None:
+                unit = next(remaining, None)
+                if unit is None:
                     break
                 running.add(
-                    pool.submit(
-                        _translate_segment, engine, provider, gate, settings, run, segment_id
-                    )
+                    pool.submit(_translate_unit, engine, provider, gate, settings, run, unit)
                 )
             if not running:
                 return stop

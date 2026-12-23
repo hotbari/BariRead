@@ -80,6 +80,9 @@ class Settings(BaseSettings):
 
     # 전체 번역: 문서 하나에서 동시에 번역하는 문단 수
     full_translation_concurrency: int = Field(default=2, gt=0)
+    # 전체 번역에서 이어진 문단을 한 번의 AI 호출로 묶을 때 묶음의 목표 글자 수.
+    # 0이면 문단마다 호출한다.
+    full_translation_chunk_chars: int = Field(default=1200, ge=0)
     # 한 프로세스에서 동시에 도는 전체 번역 작업 수. 나머지는 차례를 기다린다.
     full_translation_max_jobs: int = Field(default=2, gt=0)
     # 진행 기록(heartbeat)이 이 시간(초) 넘게 없는 RUNNING 작업은 멈춘 것으로 보고 재요청을 받는다.

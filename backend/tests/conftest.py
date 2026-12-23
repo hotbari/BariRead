@@ -128,6 +128,8 @@ def running_api(app_db: URL, storage_dir: Path, **overrides: Any) -> Iterator[Ap
             "database_url": app_db.render_as_string(hide_password=False),
             "storage_dir": str(storage_dir),
             "max_upload_bytes": TEST_MAX_UPLOAD_BYTES,
+            # 기존 전체 번역 테스트는 문단마다 호출한다고 가정한다. 묶기 테스트가 값을 바꾼다.
+            "full_translation_chunk_chars": 0,
             **overrides,
         },
     )

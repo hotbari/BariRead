@@ -10,20 +10,28 @@ from app.ai.prompts.personalized import (
 )
 from app.ai.prompts.sentence import SENTENCE_PROMPT, SentenceAnalysis
 from app.ai.prompts.translation import (
+    BATCH_TRANSLATION_PROMPT,
     PARAGRAPH_TRANSLATION_PROMPT,
     TRANSLATION_PROMPT,
+    BatchItem,
+    BatchTranslationOutput,
     TermNote,
     TranslationOutput,
+    build_batch_translation_request,
     build_translation_request,
+    check_batch_output,
 )
 from app.ai.prompts.word import WORD_PROMPT, WordAnalysis
 
 __all__ = [
+    "BATCH_TRANSLATION_PROMPT",
     "PARAGRAPH_TRANSLATION_PROMPT",
     "PERSONALIZED_EXAMPLES_PROMPT",
     "SENTENCE_PROMPT",
     "TRANSLATION_PROMPT",
     "WORD_PROMPT",
+    "BatchItem",
+    "BatchTranslationOutput",
     "PersonalizedExamples",
     "PromptSpec",
     "SavedContext",
@@ -33,6 +41,8 @@ __all__ = [
     "TranslationOutput",
     "WordAnalysis",
     "build_personalized_request",
+    "build_batch_translation_request",
     "build_request",
     "build_translation_request",
+    "check_batch_output",
 ]

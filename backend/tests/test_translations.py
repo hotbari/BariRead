@@ -1040,3 +1040,99 @@ def test_interactive_ai_call_is_not_blocked_by_two_full_translations(
         blocking.release.set()
         word.join()
         assert result["response"].status_code == 200, result["response"].text
+
+
+# --- 전체 번역: 이어진 문단 묶기 ---------------------------------------------------------------
+
+SHORT = [f"Short paragraph number {i} about the river." for i in range(5)]
+
+
+def batch_calls(fake: FakeProvider) -> list[AIRequest]:
+    return [call for call in fake.calls if "<paragraphs>" in call.user]
+
+
+def test_short_paragraphs_are_translated_in_one_call(
+    make_api: Callable[..., Api], alice: uuid.UUID
+) -> None:
+    api = make_api(full_translation_chunk_chars=1200)
+    document_id, _ = make_document(api, alice, SHORT)
+
+    api.client.post(FULL, headers=user_headers(alice), json={"document_id": document_id})
+
+    status = full_status(api, alice, document_id)
+    assert (status["status"], status["done"], status["failed"]) == ("COMPLETED", 5, 0)
+    calls = provider(api).calls
+    assert len(calls) == 1 and len(batch_calls(provider(api))) == 1
+    assert [row[0] for row in usage_rows(api, alice)] == ["full_translation"]
+    for number, text in enumerate(SHORT, start=1):
+        assert f'<paragraph index="{number}">{text}</paragraph>' in calls[0].user
+    translations = [s["translation"] for s in segments_of(api, alice, document_id)]
+    # 문단 번호대로 각 문단에 저장된다(가짜 공급자는 번호를 번역에 넣는다).
+    assert [t.rsplit("-", 1)[1] for t in translations] == ["1", "2", "3", "4", "5"]
+
+
+def test_batch_with_wrong_paragraph_numbers_falls_back_to_each_paragraph(
+    make_api: Callable[..., Api], alice: uuid.UUID
+) -> None:
+    api = make_api(full_translation_chunk_chars=1200)
+    document_id, _ = make_document(api, alice, SHORT[:3])
+    wrong = json.dumps({"translations": [{"index": 1, "translation": "하나뿐"}]})
+    api.app.state.ai_provider.queue(wrong, wrong)  # 첫 시도와 검증 재시도가 모두 맞지 않는다.
+
+    api.client.post(FULL, headers=user_headers(alice), json={"document_id": document_id})
+
+    status = full_status(api, alice, document_id)
+    assert (status["status"], status["done"], status["failed"]) == ("COMPLETED", 3, 0)
+    fake = provider(api)
+    assert len(batch_calls(fake)) == 2
+    assert sorted(single_paragraph_texts(fake)) == sorted(SHORT[:3])
+    assert all(s["translation"] != "하나뿐" for s in segments_of(api, alice, document_id))
+
+
+def single_paragraph_texts(fake: FakeProvider) -> list[str]:
+    """문단별 호출(묶음이 아닌 호출)이 받은 <selected_text> 내용."""
+    return [
+        call.user.rsplit("<selected_text>", 1)[1].split("</selected_text>")[0]
+        for call in fake.calls
+        if "<selected_text>" in call.user
+    ]
+
+
+def test_transient_failure_of_a_batch_fails_all_its_paragraphs_then_retry_rebatches(
+    make_api: Callable[..., Api], alice: uuid.UUID
+) -> None:
+    api = make_api(full_translation_chunk_chars=1200)
+    document_id, _ = make_document(api, alice, SHORT[:3])
+    api.app.state.ai_provider.queue(AIUnavailableError("down"))
+
+    headers = user_headers(alice)
+    api.client.post(FULL, headers=headers, json={"document_id": document_id})
+    status = full_status(api, alice, document_id)
+    assert (status["done"], status["failed"]) == (0, 3)
+    assert {s["failure_code"] for s in status["segments"]} == {"AI_UNAVAILABLE"}
+
+    api.client.post(FULL, headers=headers, json={"document_id": document_id, "retry_failed": True})
+    status = full_status(api, alice, document_id)
+    assert (status["status"], status["done"], status["failed"]) == ("COMPLETED", 3, 0)
+    assert len(batch_calls(provider(api))) == 2
+
+
+def test_batch_context_uses_neighbouring_paragraphs_outside_the_batch(
+    make_api: Callable[..., Api], alice: uuid.UUID
+) -> None:
+    api = make_api(full_translation_chunk_chars=1200)
+    document_id, segment_ids = make_document(api, alice, SHORT)
+    api.client.post(FULL, headers=user_headers(alice), json={"document_id": document_id})
+    # 모두 끝난 뒤 가운데 문단만 다시 요청하면 앞뒤 문단은 문맥으로만 간다.
+    run_sql(
+        api,
+        "UPDATE document_segments SET translation = NULL, translation_status = NULL WHERE id = %s",
+        (segment_ids[2],),
+    )
+    api.app.state.ai_provider.calls.clear()
+
+    api.client.post(FULL, headers=user_headers(alice), json={"document_id": document_id})
+
+    (call,) = provider(api).calls
+    assert "<selected_text>" in call.user  # 문단이 하나면 묶지 않고 기존 방식으로 보낸다.
+    assert SHORT[1] in call.user and SHORT[3] in call.user
