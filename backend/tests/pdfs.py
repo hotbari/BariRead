@@ -32,6 +32,19 @@ def text_pdf(
     return document.tobytes(garbage=4, deflate=True)
 
 
+def styled_pdf() -> bytes:
+    """굵은 제목, 기울인 문단, 보통 문단이 한 페이지에 있는 PDF(Base 14 글꼴)."""
+    document = pymupdf.open()
+    page = document.new_page()
+    for top, text, font in [
+        (72, "A Bold Heading", "hebo"),
+        (192, "An italic paragraph that quotes someone at length.", "heit"),
+        (312, "A regular paragraph with plain text.", "helv"),
+    ]:
+        page.insert_textbox(pymupdf.Rect(72, top, 540, top + 100), text, fontsize=11, fontname=font)
+    return document.tobytes(garbage=4, deflate=True)
+
+
 def encrypted_pdf() -> bytes:
     """사용자 암호가 걸린 PDF(AES-256)."""
     document = pymupdf.open(stream=text_pdf(), filetype="pdf")

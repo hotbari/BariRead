@@ -30,6 +30,9 @@ export interface SegmentRead {
   translation: string | null;
   start_offset: number | null;
   end_offset: number | null;
+  /** 문단 글자 대부분이 굵게·기울임인가(PDF만 채운다). 번역문도 같은 서식으로 보여 준다. */
+  bold?: boolean;
+  italic?: boolean;
 }
 
 export interface SegmentPage {

@@ -426,4 +426,4 @@ def test_clients_cannot_touch_alembic_version(seeded: Seed, role: str, sql: str)
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute(sql)
     with psycopg.connect(seeded.dsn) as conn:
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0009",)
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0010",)

@@ -1,6 +1,6 @@
 "use client";
 
-import { SegmentTranslation } from "@/components/reader/segment-translation";
+import { SegmentTranslation, segmentStyle } from "@/components/reader/segment-translation";
 import type { FullTranslationController } from "@/hooks/use-full-translation";
 import type { SegmentRead } from "@/lib/api/documents";
 import { cn } from "@/lib/utils";
@@ -20,7 +20,7 @@ export function PageTranslations({
       <h2 className="text-sm font-semibold">이 페이지의 문단 번역</h2>
       {segments.map((segment) => (
         <div key={segment.id} className="flex flex-col gap-2">
-          <p className="line-clamp-4 text-sm text-muted-foreground [overflow-wrap:anywhere]">{segment.original_text}</p>
+          <p className={cn("line-clamp-4 text-sm text-muted-foreground [overflow-wrap:anywhere]", segmentStyle(segment))}>{segment.original_text}</p>
           <SegmentTranslation segment={segment} translation={translation} />
         </div>
       ))}

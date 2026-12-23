@@ -153,6 +153,8 @@ class SegmentRead(BaseModel):
     translation: str | None
     start_offset: int | None
     end_offset: int | None
+    bold: bool
+    italic: bool
 
 
 class SegmentPage(BaseModel):

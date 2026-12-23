@@ -356,4 +356,27 @@ describe("PdfReader 텍스트 선택·문단 번역", () => {
     expect(view.container.textContent).not.toContain("첫 페이지 소개.");
     slot.remove();
   });
+
+  it("원문 문단이 굵게·기울임이면 번역문과 원문 발췌도 같은 서식으로 보인다", async () => {
+    const styled = [
+      { ...segment(0, 1, "A Bold Heading", "굵은 제목"), bold: true },
+      { ...segment(1, 1, "Quoted aside.", "인용한 말."), italic: true },
+      segment(2, 1, "Plain text.", "보통 문장."),
+    ];
+    render(
+      <PdfReader
+        document={doc}
+        progress={progressOf()}
+        segments={styled}
+        analysis={idleAnalysis()}
+        translation={idleTranslation({ showAll: true, isOpen: () => true })}
+      />,
+    );
+    await screen.findByText("/ 5");
+
+    expect(screen.getByText("굵은 제목").className).toContain("font-semibold");
+    expect(screen.getByText("A Bold Heading").className).toContain("font-semibold");
+    expect(screen.getByText("인용한 말.").className).toContain("italic");
+    expect(screen.getByText("보통 문장.").className).not.toMatch(/font-semibold|italic/);
+  });
 });
