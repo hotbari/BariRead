@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 3 16 10" shape-rendering="crispEdges">
+  <style>
+    .line { fill: #2a2552; }
+    @media (prefers-color-scheme: dark) { .line { fill: #8a86f0; } .eye { fill: #2a2552; } }
+  </style>
+  <path class="line" d="M5 4h6v1h-6zM4 5h1v1h-1zM11 5h2v1h-2zM3 6h1v1h-1zM13 6h1v1h-1zM2 7h1v1h-1zM13 7h1v1h-1zM2 8h1v1h-1zM14 8h1v1h-1zM1 9h1v1h-1zM14 9h1v1h-1zM1 10h1v1h-1zM14 10h1v1h-1zM2 11h12v1h-12z"/>
+  <path fill="#fbf7f2" d="M5 5h6v1h-6zM4 6h9v1h-9zM3 7h2v1h-2zM6 7h3v1h-3zM10 7h3v1h-3zM3 8h2v1h-2zM6 8h3v1h-3zM10 8h4v1h-4zM2 9h12v1h-12zM2 10h12v1h-12z"/>
+  <path class="line eye" d="M5 7h1v1h-1zM9 7h1v1h-1zM5 8h1v1h-1zM9 8h1v1h-1z"/>
+</svg>

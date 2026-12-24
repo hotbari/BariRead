@@ -4,6 +4,7 @@ import { CircleCheck, Loader } from "lucide-react";
 import Link from "next/link";
 import { useEffect } from "react";
 
+import { Mascot } from "@/components/mascot";
 import { AiNotice } from "@/components/reader/analysis-results";
 import { ContextSection, DetailSection, ExampleSection } from "@/components/vocabulary/word-details";
 import { Badge } from "@/components/ui/badge";
@@ -132,7 +133,7 @@ export function ReviewView() {
   if (total === 0) {
     return (
       <div className="mt-6 flex flex-col items-center gap-3 rounded-xl border border-dashed px-6 py-12 text-center">
-        <CircleCheck aria-hidden className="size-8 text-muted-foreground" />
+        <Mascot variant="heart" />
         <h2 className="text-base font-semibold">오늘 복습할 단어가 없습니다</h2>
         <p className="text-sm text-muted-foreground">문서를 읽다가 저장한 단어는 다음 복습일이 되면 이곳에 나타납니다.</p>
         <LinkToVocabulary />

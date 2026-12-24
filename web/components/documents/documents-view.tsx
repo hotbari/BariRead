@@ -1,10 +1,10 @@
 "use client";
 
-import { FileText } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { DocumentCreateForm } from "@/components/documents/document-create-form";
 import { DocumentRow } from "@/components/documents/document-row";
+import { Mascot } from "@/components/mascot";
 import { Button } from "@/components/ui/button";
 import { useVisiblePolling } from "@/hooks/use-visible-polling";
 import { listDocuments, type DocumentRead } from "@/lib/api/documents";
@@ -74,7 +74,7 @@ export function DocumentsView() {
         )}
         {documents?.length === 0 && (
           <div className="mt-3 flex flex-col items-center gap-3 rounded-xl border border-dashed px-6 py-12 text-center">
-            <FileText aria-hidden className="size-8 text-muted-foreground" />
+            <Mascot variant="sleep" />
             <h3 className="text-base font-semibold">등록한 문서가 없습니다</h3>
             <p className="text-sm text-muted-foreground">PDF 파일이나 웹 주소를 등록하면 이곳에 목록으로 표시됩니다.</p>
           </div>
