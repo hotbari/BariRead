@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { LogoutButton } from "@/components/auth/logout-button";
+import { Mascot } from "@/components/mascot";
 import { cn } from "@/lib/utils";
 
 const NAV_ITEMS = [
@@ -28,7 +29,10 @@ export function SideNav() {
 
   return (
     <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col border-r bg-sidebar p-4 text-sidebar-foreground md:flex">
-      <p className="px-3 py-2 text-lg font-semibold">BariRead</p>
+      <p className="flex items-center gap-2.5 px-3 py-2 text-lg font-semibold">
+        <Mascot variant="plain" className="h-4 w-7" />
+        BariRead
+      </p>
       <nav aria-label="주 메뉴" className="mt-4">
         <ul className="flex flex-col gap-1">
           {NAV_ITEMS.map(({ href, label, icon: Icon }) => (
