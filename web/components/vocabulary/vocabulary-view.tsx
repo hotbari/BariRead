@@ -4,6 +4,7 @@ import { BookMarked, Search } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
+import { Mascot } from "@/components/mascot";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -137,7 +138,7 @@ export function VocabularyView() {
       )}
       {load.phase === "ready" && load.items.length === 0 && (
         <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed px-6 py-12 text-center">
-          <BookMarked aria-hidden className="size-8 text-muted-foreground" />
+          {filtered ? <BookMarked aria-hidden className="size-8 text-muted-foreground" /> : <Mascot variant="sprout" />}
           <h2 className="text-base font-semibold">{filtered ? "조건에 맞는 단어가 없습니다" : "저장한 단어가 없습니다"}</h2>
           <p className="text-sm text-muted-foreground">
             {filtered
