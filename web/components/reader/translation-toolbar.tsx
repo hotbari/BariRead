@@ -2,6 +2,7 @@
 
 import { Languages } from "lucide-react";
 
+import { Mascot } from "@/components/mascot";
 import { Button } from "@/components/ui/button";
 import type { FullTranslationController } from "@/hooks/use-full-translation";
 import { useIsPast } from "@/hooks/use-is-past";
@@ -53,6 +54,7 @@ export function TranslationToolbar({ translation }: { translation: FullTranslati
 
       {status?.status === "RUNNING" && (
         <div className="flex items-center gap-3 text-sm text-muted-foreground">
+          <Mascot variant="read" className="h-[26px] w-8 shrink-0" />
           <div
             role="progressbar"
             aria-label="전체 번역 진행률"
