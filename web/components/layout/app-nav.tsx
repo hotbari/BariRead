@@ -30,7 +30,7 @@ export function SideNav() {
   return (
     <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col border-r bg-sidebar p-4 text-sidebar-foreground md:flex">
       <p className="flex items-center gap-2.5 px-3 py-2 text-lg font-semibold">
-        <Mascot variant="plain" className="h-4 w-7" />
+        <Mascot variant="glasses" className="h-4 w-7" />
         BariRead
       </p>
       <nav aria-label="주 메뉴" className="mt-4">
