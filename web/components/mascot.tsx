@@ -8,6 +8,8 @@ const OPEN_EYES = "M5 7h1v1h-1zM9 7h1v1h-1zM5 8h1v1h-1zM9 8h1v1h-1z";
 const VARIANTS = {
   // 장식 없는 몸통(로고)
   plain: { eyes: OPEN_EYES, line: "", accent: "" },
+  // 반짝이를 단 기본형(로그인 화면처럼 처음 만나는 자리)
+  sparkle: { eyes: OPEN_EYES, line: "", accent: "M13 0h1v1h-1zM12 1h3v1h-3zM13 2h1v1h-1z" },
   // 할 일이 없어 잠든 모습(빈 목록)
   sleep: { eyes: "M5 8h2v1h-2zM9 8h2v1h-2z", line: "", accent: "M12 0h4v1h-4zM14 1h1v1h-1zM13 2h1v1h-1zM12 3h4v1h-4z" },
   // 단어를 모으면 자란다(빈 단어장)
